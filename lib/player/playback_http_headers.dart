@@ -6,12 +6,14 @@ const _chromeMobileUa =
     'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
 String _pageUserAgent() {
-  final ua = RemoteConfigService.playerConfig.gatewayPolicy.pageUserAgent.trim();
+  final ua = RemoteConfigService.playerConfig.gatewayPolicy.pageUserAgent
+      .trim();
   return ua.isNotEmpty ? ua : _chromeMobileUa;
 }
 
 String _appPackageHeader() {
-  final pkg = RemoteConfigService.playerConfig.gatewayPolicy.appPackageHeader.trim();
+  final pkg = RemoteConfigService.playerConfig.gatewayPolicy.appPackageHeader
+      .trim();
   // Never advertise this app's own id — embed hosts only recognise the Washa package.
   if (pkg.isEmpty || pkg.toLowerCase().contains('eamax')) return 'com.washatv';
   return pkg;
@@ -28,14 +30,23 @@ bool isDirectMediaUrl(String rawUrl) {
   if (uri == null) return false;
   final scheme = uri.scheme.toLowerCase();
   if (scheme != 'http' && scheme != 'https') return false;
-  // Extension, ?format= hints, `;params`, trailing `/`, upper-case / %-encoded names and
-  // raw IPTV panel links all count as direct media (same rules as native classifier).
-  return hasMediaSignature(u);
+  if (hasMediaSignature(u)) return true;
+  // Plain HTTP IPTV endpoints often have no extension or a non-standard path.
+  return scheme == 'http' && !_isDocumentPath(uri.path.toLowerCase());
+}
+
+bool _isDocumentPath(String path) {
+  return path.endsWith('.html') ||
+      path.endsWith('.htm') ||
+      path.endsWith('.asp') ||
+      path.endsWith('.aspx') ||
+      path.endsWith('.cgi') ||
+      path.endsWith('.jsp');
 }
 
 /// CDNs / `.php` gateways often reject players without browser-like headers.
 /// Tokenized Azam/Nagra URLs (`tok_<jwt>`) require Referer/Origin from the JWT `url` field.
-/// Direct media (HTTP and HTTPS `.m3u8` / `.mpd` / files) uses player headers only.
+/// Direct media avoids browser-navigation headers, but honors explicit API/admin headers.
 Map<String, String> playbackHttpHeaders(String rawUrl) {
   final u = rawUrl.trim();
   if (u.isEmpty) return const {};
@@ -46,6 +57,7 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     return const {};
   }
   if (!parsed.hasScheme || !parsed.hasAuthority) return const {};
+  if (parsed.scheme != 'http' && parsed.scheme != 'https') return const {};
 
   if (isDirectMediaUrl(u)) {
     final headers = <String, String>{
@@ -54,20 +66,28 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
       'Connection': 'keep-alive',
     };
+    final policy = RemoteConfigService.playerConfig.gatewayPolicy;
+    if (policy.referer.isNotEmpty) headers['Referer'] = policy.referer;
+    if (policy.origin.isNotEmpty) headers['Origin'] = policy.origin;
     // Bare-IP IPTV panels often 403 without a matching Referer.
     final host = parsed.host;
     if (RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host)) {
       final origin = '${parsed.scheme}://${parsed.authority}';
-      headers['Referer'] = '$origin/';
-      headers['Origin'] = origin;
+      headers.putIfAbsent('Referer', () => '$origin/');
+      headers.putIfAbsent('Origin', () => origin);
     }
     return headers;
   }
 
   final cdnOrigin = '${parsed.scheme}://${parsed.authority}';
+  final policy = RemoteConfigService.playerConfig.gatewayPolicy;
   final tokenHeaders = CdnTokenHeaders.refererOriginForUrl(u);
-  final referer = tokenHeaders?['referer'] ?? '$cdnOrigin/';
-  final origin = tokenHeaders?['origin'] ?? cdnOrigin;
+  final referer =
+      tokenHeaders?['referer'] ??
+      (policy.referer.isNotEmpty ? policy.referer : '$cdnOrigin/');
+  final origin =
+      tokenHeaders?['origin'] ??
+      (policy.origin.isNotEmpty ? policy.origin : cdnOrigin);
 
   final headers = <String, String>{
     'Referer': referer,
@@ -83,16 +103,13 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1',
   };
-  // Admin-managed package marker (Control Center → gateway policy).
   final lower = u.toLowerCase();
-  if (lower.contains('.php') ||
-      lower.contains('.html') ||
-      lower.contains('.htm') ||
-      lower.contains('/embed/') ||
-      lower.contains('/gateway/') ||
-      lower.contains('/player/') ||
-      lower.contains('/play/')) {
-    headers['X-Requested-With'] = _appPackageHeader();
+  if (_isGatewayPage(lower)) {
+    final package = _appPackageHeader();
+    headers['X-Requested-With'] = package;
+    headers['x-package-id'] = package;
+    headers['x-app-package'] = package;
+    headers['X-Package-Name'] = package;
   }
   return headers;
 }
@@ -102,50 +119,81 @@ Map<String, String> mergePlaybackHeaders(
   String streamUrl, [
   Map<String, dynamic>? fromApi,
 ]) {
-  final merged = Map<String, String>.from(playbackHttpHeaders(streamUrl));
-  // API header names win and replace defaults case-insensitively (no `referer` + `Referer`).
-  void put(String k, String v) {
-    merged.removeWhere((existing, _) => existing.toLowerCase() == k.toLowerCase());
-    merged[k] = v;
+  final merged = <String, String>{};
+  void put(String rawName, String rawValue) {
+    final name = _canonicalHeaderName(rawName.trim());
+    final value = rawValue.trim();
+    if (name.isEmpty || value.isEmpty) return;
+    merged.removeWhere(
+      (existing, _) => existing.toLowerCase() == name.toLowerCase(),
+    );
+    merged[name] = value;
   }
 
+  playbackHttpHeaders(streamUrl).forEach(put);
   if (fromApi != null) {
     fromApi.forEach((key, value) {
-      final k = key.toString().trim();
-      final v = value?.toString().trim() ?? '';
-      if (k.isNotEmpty && v.isNotEmpty) put(k, v);
+      put(key.toString(), value?.toString() ?? '');
     });
   }
   final direct = isDirectMediaUrl(streamUrl);
-  final xrw = merged.keys.where((k) => k.toLowerCase() == 'x-requested-with').toList();
-  if (direct) {
-    // CDNs 403 the package marker on plain media requests.
-    for (final k in xrw) {
-      merged.remove(k);
-    }
-  } else if (xrw.any((k) => merged[k]!.toLowerCase().contains('eamax'))) {
-    put('X-Requested-With', _appPackageHeader());
+  final gatewayPage = _isGatewayPage(streamUrl.toLowerCase());
+  if (gatewayPage) {
+    final package = _appPackageHeader();
+    put('X-Requested-With', package);
+    put('x-package-id', package);
+    put('x-app-package', package);
+    put('X-Package-Name', package);
   }
+
   if (direct) {
-    merged.removeWhere((key, _) => _browserOnlyHeader(key));
+    merged.removeWhere(
+      (key, _) =>
+          _browserOnlyHeader(key) ||
+          key.toLowerCase() == 'x-requested-with' ||
+          key.toLowerCase() == 'x-package-id' ||
+          key.toLowerCase() == 'x-app-package' ||
+          key.toLowerCase() == 'x-package-name',
+    );
     final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
     final isBareIp = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host);
     // Keep Referer/Origin for bare-IP IPTV (they 403 without it).
     if (host.isNotEmpty && !isBareIp) {
-      final origin = merged['Origin'] ?? merged['origin'];
-      final referer = merged['Referer'] ?? merged['referer'];
-      if (origin != null && origin.toLowerCase().contains(host)) {
+      final apiHeaderNames =
+          fromApi?.keys.map((key) => key.trim().toLowerCase()).toSet() ??
+          const <String>{};
+      final origin = merged['Origin'];
+      final referer = merged['Referer'];
+      if (!apiHeaderNames.contains('origin') &&
+          RemoteConfigService.playerConfig.gatewayPolicy.origin.isEmpty &&
+          origin != null &&
+          origin.toLowerCase().contains(host)) {
         merged.remove('Origin');
-        merged.remove('origin');
       }
-      if (referer != null && referer.toLowerCase().contains(host)) {
+      if (!apiHeaderNames.contains('referer') &&
+          RemoteConfigService.playerConfig.gatewayPolicy.referer.isEmpty &&
+          referer != null &&
+          referer.toLowerCase().contains(host)) {
         merged.remove('Referer');
-        merged.remove('referer');
       }
     }
     merged['Accept'] = '*/*';
   }
   return merged;
+}
+
+bool _isGatewayPage(String lowerUrl) {
+  return lowerUrl.contains('.php') ||
+      lowerUrl.contains('.html') ||
+      lowerUrl.contains('.htm') ||
+      lowerUrl.contains('.asp') ||
+      lowerUrl.contains('.aspx') ||
+      lowerUrl.contains('.cgi') ||
+      lowerUrl.contains('.jsp') ||
+      lowerUrl.contains('/embed/') ||
+      lowerUrl.contains('/gateway/') ||
+      lowerUrl.contains('/player/') ||
+      lowerUrl.contains('/play/');
 }
 
 bool _browserOnlyHeader(String key) {
@@ -162,4 +210,74 @@ bool _browserOnlyHeader(String key) {
     default:
       return false;
   }
+}
+
+String _canonicalHeaderName(String name) {
+  switch (name.toLowerCase()) {
+    case 'referer':
+      return 'Referer';
+    case 'origin':
+      return 'Origin';
+    case 'user-agent':
+      return 'User-Agent';
+    case 'accept':
+      return 'Accept';
+    case 'accept-language':
+      return 'Accept-Language';
+    case 'authorization':
+      return 'Authorization';
+    case 'nv-authorizations':
+      return 'nv-authorizations';
+    case 'content-type':
+      return 'Content-Type';
+    case 'connection':
+      return 'Connection';
+    case 'x-requested-with':
+      return 'X-Requested-With';
+    case 'x-package-id':
+      return 'x-package-id';
+    case 'x-app-package':
+      return 'x-app-package';
+    case 'x-package-name':
+      return 'X-Package-Name';
+    case 'sec-fetch-dest':
+      return 'Sec-Fetch-Dest';
+    case 'sec-fetch-mode':
+      return 'Sec-Fetch-Mode';
+    case 'sec-fetch-site':
+      return 'Sec-Fetch-Site';
+    case 'sec-fetch-user':
+      return 'Sec-Fetch-User';
+    case 'upgrade-insecure-requests':
+      return 'Upgrade-Insecure-Requests';
+    case 'range':
+      return 'Range';
+    default:
+      return name;
+  }
+}
+
+class ParsedStreamUrl {
+  const ParsedStreamUrl(this.url, this.inlineHeaders);
+
+  final String url;
+  final Map<String, String> inlineHeaders;
+}
+
+ParsedStreamUrl parseInlineHeaders(String rawUrl) {
+  final parts = rawUrl.trim().split('|');
+  if (parts.length < 2) return ParsedStreamUrl(rawUrl.trim(), const {});
+  final headers = <String, String>{};
+  for (final segment in parts.skip(1)) {
+    for (final pair in segment.split('&')) {
+      final separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      final name = pair.substring(0, separator).trim();
+      final value = pair.substring(separator + 1).trim();
+      if (name.isNotEmpty && value.isNotEmpty) {
+        headers[name] = value;
+      }
+    }
+  }
+  return ParsedStreamUrl(parts.first.trim(), headers);
 }

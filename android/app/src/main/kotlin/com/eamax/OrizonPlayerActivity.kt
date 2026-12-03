@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -52,7 +53,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         private const val MAX_PLAYLIST_RESET_RELOADS = 8
         private const val MAX_NETWORK_RETRIES = 8
         /** How long controls stay on screen after the last touch. */
-        private const val CONTROLS_TIMEOUT_MS = 3_000L
+        private const val CONTROLS_TIMEOUT_MS = 4_000L
         /** Cycle: Fit → Contain → Kuza → Jaza. */
         private val ZOOM_MODES = listOf("fit", "contain", "kuza", "jaza")
     }
@@ -62,6 +63,12 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var webContainer: FrameLayout
     private lateinit var chipsContainer: View
+    private lateinit var chromeTapCatcher: View
+    private lateinit var playPauseButton: ImageButton
+    private lateinit var languageChip: TextView
+    private lateinit var muteChip: TextView
+    private lateinit var speedChip: TextView
+    private lateinit var titleView: TextView
     private lateinit var loadingView: View
     private val hideChipsRunnable = Runnable { hideChips() }
     private lateinit var zoomChip: LinearLayout
@@ -75,6 +82,11 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private var playbackPreferences = PlaybackPreferences.current()
     private var zoomMode: String = "fit"
     private var selectedQuality: StreamQuality = StreamQuality.QUALITY_480P
+    private var selectedAudioLanguage: String = "sw"
+    private var playbackPaused = false
+    private var muted = false
+    private var playbackSpeed = 1.0f
+    private var channelName = ""
     private val resolveExecutor = Executors.newSingleThreadExecutor()
 
     private val formatQueue = ArrayDeque<OrizonPlayerFactory.Format>()
@@ -113,6 +125,11 @@ class OrizonPlayerActivity : AppCompatActivity() {
             showUnavailableAndFinish()
             return
         }
+        channelName = extras.getString("channelName").orEmpty().ifBlank {
+            getString(R.string.player_live)
+        }
+        selectedAudioLanguage = PlayerLanguagePreferences.get(this)
+            ?: session.preferredAudioLanguage.ifBlank { "sw" }
 
         parseFallbackUrls(extras.getString("fallbackStreamsJson"))
         playbackPreferences = readPlaybackPreferences(extras)
@@ -128,6 +145,33 @@ class OrizonPlayerActivity : AppCompatActivity() {
         zoomLabel = findViewById(R.id.zoom_label)
         qualityChip = findViewById(R.id.quality_chip)
         qualityLabel = findViewById(R.id.quality_label)
+        titleView = findViewById(R.id.player_title)
+        playPauseButton = findViewById(R.id.btn_player_play_pause)
+        languageChip = findViewById(R.id.language_chip)
+        muteChip = findViewById(R.id.mute_chip)
+        speedChip = findViewById(R.id.speed_chip)
+        chromeTapCatcher = findViewById(R.id.chrome_tap_catcher)
+        chipsContainer = findViewById(R.id.player_chrome)
+        titleView.text = channelName
+        findViewById<ImageButton>(R.id.btn_player_back).setOnClickListener { leavePlayer() }
+        findViewById<ImageButton>(R.id.btn_player_retry).setOnClickListener { retryPlayback() }
+        findViewById<ImageButton>(R.id.btn_player_previous).setOnClickListener { leavePlayer() }
+        findViewById<ImageButton>(R.id.btn_player_next).setOnClickListener { leavePlayer() }
+        findViewById<ImageButton>(R.id.btn_player_rewind).setOnClickListener {
+            seekRelative(-10_000L)
+        }
+        findViewById<ImageButton>(R.id.btn_player_forward).setOnClickListener {
+            seekRelative(10_000L)
+        }
+        playPauseButton.setOnClickListener { togglePlayback() }
+        languageChip.setOnClickListener { showAudioLanguageDialog() }
+        muteChip.setOnClickListener { toggleMute() }
+        speedChip.setOnClickListener { cyclePlaybackSpeed() }
+        findViewById<View>(R.id.btn_player_switch_channel).setOnClickListener { leavePlayer() }
+        chromeTapCatcher.setOnClickListener { showChips() }
+        refreshLanguageChip()
+        refreshMuteChip()
+        refreshSpeedChip()
         selectedQuality = PlayerRuntimeConfig.parseQuality(playbackPreferences.defaultQuality)
         refreshQualityChip()
         qualityChip.setOnClickListener { showQualityDialog() }
@@ -135,28 +179,11 @@ class OrizonPlayerActivity : AppCompatActivity() {
         applyZoomMode(zoomMode, announce = false)
         zoomChip.setOnClickListener { cycleZoom() }
         playerView.setKeepContentOnPlayerReset(true)
-        // Always show spinner while preparing — WHEN_PLAYING stays black if
-        // DRM/keys never reach STATE_BUFFERING (emulator ClearKey hang).
-        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+        // Use the branded green spinner instead of Media3's default controller spinner.
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         playerView.keepScreenOn = true
-        // Controls (Media3 bar + Ubora/Zoom chips) stay hidden until the user touches the screen,
-        // then fade out again after CONTROLS_TIMEOUT_MS.
-        playerView.controllerAutoShow = false
-        playerView.controllerShowTimeoutMs = CONTROLS_TIMEOUT_MS.toInt()
-        playerView.controllerHideOnTouch = true
-        playerView.hideController()
-        chipsContainer = findViewById(R.id.player_chips)
         loadingView = findViewById(R.id.player_loading)
-        playerView.setControllerVisibilityListener(
-            PlayerView.ControllerVisibilityListener { visibility ->
-                if (visibility == View.VISIBLE) showChips() else hideChips()
-            },
-        )
-        playerView.setShowPreviousButton(false)
-        playerView.setShowNextButton(false)
-        playerView.setShowFastForwardButton(false)
-        playerView.setShowRewindButton(false)
-        playerView.setShowSubtitleButton(false)
+        playerView.useController = false
         playerView.setErrorMessageProvider { error: PlaybackException ->
             if (factory.isHlsPlaylistReset(error)) {
                 android.util.Pair(0, "")
@@ -176,6 +203,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
         // Draw the player screen (black + spinner) NOW; build ExoPlayer / DRM / start loading on
         // the next loop turn so the window appears instantly instead of after the heavy setup.
+        showChips()
         mainHandler.post { startInitialPlayback() }
     }
 
@@ -402,13 +430,27 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private fun ensurePlayer(): ExoPlayer {
         player?.let { return it }
         val created = factory.createPlayer(
-            session.preferredAudioLanguage,
+            selectedAudioLanguage,
             playbackPreferences,
         )
+        created.volume = if (muted) 0f else 1f
+        created.setPlaybackSpeed(playbackSpeed)
+        created.trackSelectionParameters = created.trackSelectionParameters
+            .buildUpon()
+            .setPreferredAudioLanguage(selectedAudioLanguage)
+            .build()
         created.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playbackPaused = !isPlaying
+                updatePlayPauseIcon(isPlaying)
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                // Media3 draws its own buffering spinner from here on — avoid two circles.
-                if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    showLoading()
+                } else if (playbackState == Player.STATE_READY ||
+                    playbackState == Player.STATE_ENDED
+                ) {
                     hideLoading()
                 }
                 if (playbackState == Player.STATE_READY) {
@@ -419,6 +461,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                hideLoading()
                 handlePlaybackError(error)
             }
         })
@@ -455,9 +498,10 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 licenseUrl = "",
                 drmType = com.eamax.domain.model.DrmType.NONE,
                 drmData = com.eamax.domain.model.DrmData(headers = null),
+                preferredAudioLanguage = selectedAudioLanguage,
             )
         } else {
-            session
+            session.copy(preferredAudioLanguage = selectedAudioLanguage)
         }
         Log.i(TAG, "failover → WebView url=${safeUrlForLogs(webSession.mpdUrl)}")
         hideLoading()
@@ -493,6 +537,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
             }
             webViewEngine = engine
             engine.setZoomMode(zoomMode)
+            playbackPaused = false
+            updatePlayPauseIcon(true)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start WebView", e)
             showUnavailableAndFinish()
@@ -622,9 +668,14 @@ class OrizonPlayerActivity : AppCompatActivity() {
         }
     }
 
-    /** Any touch reveals the chips (works for Exo and WebView); they auto-hide again. */
+    /** Any touch reveals the custom chrome; it auto-hides after inactivity. */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) showChips()
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
+            ::chipsContainer.isInitialized &&
+            chipsContainer.visibility == View.VISIBLE
+        ) {
+            showChips()
+        }
         return super.dispatchTouchEvent(ev)
     }
 
@@ -632,6 +683,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         if (!::chipsContainer.isInitialized) return
         mainHandler.removeCallbacks(hideChipsRunnable)
         chipsContainer.animate().cancel()
+        if (::chromeTapCatcher.isInitialized) chromeTapCatcher.visibility = View.GONE
         if (chipsContainer.visibility != View.VISIBLE) {
             chipsContainer.alpha = 0f
             chipsContainer.visibility = View.VISIBLE
@@ -646,7 +698,128 @@ class OrizonPlayerActivity : AppCompatActivity() {
         chipsContainer.animate().cancel()
         chipsContainer.animate().alpha(0f).setDuration(200L).withEndAction {
             chipsContainer.visibility = View.GONE
+            if (::chromeTapCatcher.isInitialized) chromeTapCatcher.visibility = View.VISIBLE
         }.start()
+    }
+
+    private fun updatePlayPauseIcon(playing: Boolean) {
+        if (!::playPauseButton.isInitialized) return
+        playPauseButton.setImageResource(
+            if (playing) android.R.drawable.ic_media_pause
+            else android.R.drawable.ic_media_play,
+        )
+    }
+
+    private fun togglePlayback() {
+        val exo = player
+        if (exo != null) {
+            if (exo.isPlaying) exo.pause() else exo.play()
+            return
+        }
+        val web = webViewEngine ?: return
+        playbackPaused = !playbackPaused
+        if (playbackPaused) web.pause() else web.play()
+        updatePlayPauseIcon(!playbackPaused)
+    }
+
+    private fun retryPlayback() {
+        val exo = player
+        if (exo != null) {
+            exo.seekToDefaultPosition()
+            exo.prepare()
+            exo.play()
+        } else {
+            webViewEngine?.release()
+            webViewEngine = null
+            webContainer.removeAllViews()
+            webContainer.visibility = View.GONE
+            showLoading()
+            startInitialPlayback()
+        }
+        showChips()
+    }
+
+    private fun seekRelative(deltaMs: Long) {
+        val exo = player
+        if (exo != null) {
+            val maxPosition = exo.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+            exo.seekTo((exo.currentPosition + deltaMs).coerceIn(0L, maxPosition))
+            return
+        }
+        val deltaSeconds = deltaMs / 1000.0
+        webViewEngine?.getWebView()?.evaluateJavascript(
+            "(()=>{const v=document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime+($deltaSeconds));})()",
+            null,
+        )
+    }
+
+    private fun showAudioLanguageDialog() {
+        val languages = arrayOf("sw", "en")
+        val labels = arrayOf(
+            getString(R.string.language_swahili),
+            getString(R.string.language_english),
+        )
+        val checked = languages.indexOf(selectedAudioLanguage).takeIf { it >= 0 } ?: 0
+        AlertDialog.Builder(this, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert)
+            .setTitle(R.string.pick_language)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                selectedAudioLanguage = languages[which]
+                PlayerLanguagePreferences.set(this, selectedAudioLanguage)
+                player?.let { exo ->
+                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                        .buildUpon()
+                        .setPreferredAudioLanguage(selectedAudioLanguage)
+                        .build()
+                }
+                webViewEngine?.setAudioLanguage(selectedAudioLanguage)
+                refreshLanguageChip()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun refreshLanguageChip() {
+        if (!::languageChip.isInitialized) return
+        languageChip.text = getString(
+            if (selectedAudioLanguage == "en") R.string.player_chip_language_en
+            else R.string.player_chip_language,
+        )
+    }
+
+    private fun toggleMute() {
+        muted = !muted
+        player?.volume = if (muted) 0f else 1f
+        webViewEngine?.getWebView()?.evaluateJavascript(
+            "(()=>{const v=document.querySelector('video');if(v)v.muted=$muted;})()",
+            null,
+        )
+        refreshMuteChip()
+    }
+
+    private fun refreshMuteChip() {
+        if (::muteChip.isInitialized) {
+            muteChip.setText(
+                if (muted) R.string.player_chip_muted
+                else R.string.player_chip_sound,
+            )
+        }
+    }
+
+    private fun cyclePlaybackSpeed() {
+        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        val index = speeds.indexOf(playbackSpeed).let { if (it < 0) 1 else it }
+        playbackSpeed = speeds[(index + 1) % speeds.size]
+        player?.setPlaybackSpeed(playbackSpeed)
+        webViewEngine?.getWebView()?.evaluateJavascript(
+            "(()=>{const v=document.querySelector('video');if(v)v.playbackRate=$playbackSpeed;})()",
+            null,
+        )
+        refreshSpeedChip()
+    }
+
+    private fun refreshSpeedChip() {
+        if (::speedChip.isInitialized) speedChip.text = "${playbackSpeed}x"
     }
 
     override fun onPause() {

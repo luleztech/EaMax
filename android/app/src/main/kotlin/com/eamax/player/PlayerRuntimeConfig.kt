@@ -22,6 +22,8 @@ object PlayerRuntimeConfig {
     var appPackageHeader: String = "com.washatv"
     var pageUserAgent: String =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    var playbackReferer: String = ""
+    var playbackOrigin: String = ""
     var mediaUserAgent: String = "ExoPlayer"
     var warmCookies: Boolean = true
     var resolveEmbedApi: Boolean = true
@@ -76,6 +78,8 @@ object PlayerRuntimeConfig {
         gateway["pageUserAgent"]?.toString()?.trim()?.takeIf { it.length >= 10 }?.let {
             pageUserAgent = it
         }
+        gateway["referer"]?.toString()?.trim()?.let { playbackReferer = it }
+        gateway["origin"]?.toString()?.trim()?.let { playbackOrigin = it }
         gateway["mediaUserAgent"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
             mediaUserAgent = it
         }

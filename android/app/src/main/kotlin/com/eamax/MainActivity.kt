@@ -196,6 +196,8 @@ class MainActivity : FlutterActivity() {
                     try {
                         val intent = Intent(this, OrizonPlayerActivity::class.java)
                         intent.putExtra("url", args["url"]?.toString().orEmpty())
+                        intent.putExtra("channelId", (args["channelId"] as? Number)?.toInt() ?: -1)
+                        intent.putExtra("channelName", args["channelName"]?.toString().orEmpty())
                         intent.putExtra("licenseUrl", args["licenseUrl"]?.toString().orEmpty())
                         intent.putExtra("token", args["token"]?.toString().orEmpty())
                         intent.putExtra("drmType", args["drmType"]?.toString().orEmpty().ifEmpty { "NONE" })

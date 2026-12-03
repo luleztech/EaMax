@@ -8,6 +8,8 @@ const DEFAULT_GATEWAY_POLICY = {
   /** Browser UA used when warming embed.php / gateway HTML. */
   pageUserAgent:
     'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+  referer: '',
+  origin: '',
   /** UA on the resolved media request (MPD/HLS) — Washa/SokaMax use ExoPlayer. */
   mediaUserAgent: 'ExoPlayer',
   /** Warm embed page + cookies before calling player.php?api=1. */
@@ -87,6 +89,24 @@ function sanitizeGatewayPolicy(raw) {
   if (src.pageUserAgent != null) {
     const v = String(src.pageUserAgent).trim();
     if (v.length >= 10 && v.length <= 512) out.pageUserAgent = v;
+  }
+  for (const name of ['referer', 'origin']) {
+    if (src[name] == null) continue;
+    const value = String(src[name]).trim();
+    if (!value) {
+      out[name] = '';
+      continue;
+    }
+    try {
+      const url = new URL(value);
+      if (
+        (url.protocol === 'http:' || url.protocol === 'https:')
+        && url.hostname
+        && value.length <= 2048
+      ) {
+        out[name] = name === 'origin' ? url.origin : value;
+      }
+    } catch (_) { /* Ignore malformed overrides. */ }
   }
   if (src.mediaUserAgent != null) {
     const v = String(src.mediaUserAgent).trim();

@@ -94,15 +94,17 @@ object GatewayPlaybackResolver {
 
         val manifest = ManifestUrlExtractor.extract(html, gatewayUrl)
         if (manifest != null) {
-            val origin = originOf(gatewayUrl)
+            val origin = configuredOrigin(originOf(gatewayUrl))
+            val referer = configuredReferer(if (origin.isNotEmpty()) "$origin/" else "")
             return Resolved(
                 streamUrl = manifest.url,
                 isHls = manifest.isHls,
                 headers = mapOf(
                     "User-Agent" to mediaUa(),
-                    "Referer" to if (origin.isNotEmpty()) "$origin/" else "",
+                    "Referer" to referer,
+                    "Origin" to origin,
                 ),
-                referer = if (origin.isNotEmpty()) "$origin/" else "",
+                referer = referer,
                 origin = origin,
             )
         }
@@ -259,7 +261,9 @@ object GatewayPlaybackResolver {
         base: Map<String, String>,
         gatewayUrl: String,
     ): List<Map<String, String>> {
-        val origin = originOf(gatewayUrl)
+        val origin = configuredOrigin(originOf(gatewayUrl))
+        val defaultReferer = if (origin.isNotEmpty()) "$origin/" else ""
+        val referer = configuredReferer(defaultReferer)
         val pkg = packageHeader()
         val navOnly = setOf(
             "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
@@ -281,12 +285,12 @@ object GatewayPlaybackResolver {
         }
 
         val full = clean(base).apply {
-            put("Referer", gatewayUrl)
+            put("Referer", if (PlayerRuntimeConfig.playbackReferer.isNotEmpty()) referer else gatewayUrl)
             if (origin.isNotEmpty()) put("Origin", origin)
         }
         val originOnly = clean(base).apply {
             if (origin.isNotEmpty()) {
-                put("Referer", "$origin/")
+                put("Referer", referer)
                 put("Origin", origin)
             }
         }
@@ -333,11 +337,12 @@ object GatewayPlaybackResolver {
                 drmRaw.contains("widevine") || license.isNotEmpty() -> DrmType.WIDEVINE
                 else -> DrmType.NONE
             }
-            val origin = originOf(gatewayUrl)
-            val referer = if (origin.isNotEmpty()) "$origin/" else ""
+            val origin = configuredOrigin(originOf(gatewayUrl))
+            val referer = configuredReferer(if (origin.isNotEmpty()) "$origin/" else "")
             val playHeaders = linkedMapOf(
                 "User-Agent" to mediaUa(),
                 "Referer" to referer,
+                "Origin" to origin,
             )
             if (auth.isNotEmpty()) {
                 playHeaders[licenseAuthHeader()] = auth
@@ -432,7 +437,7 @@ object GatewayPlaybackResolver {
     private fun resolveEmbedApiLegacy(playerUrl: String, html: String?): Resolved? {
         val parsed = runCatching { Uri.parse(playerUrl) }.getOrNull() ?: return null
         val appKey = extractAppKey(parsed, html) ?: return null
-        val origin = originOf(playerUrl)
+        val origin = configuredOrigin(originOf(playerUrl))
         if (origin.isEmpty()) return null
         val apiUrl =
             "$origin/player.php?app=${Uri.encode(appKey.first)}&key=${Uri.encode(appKey.second)}&api=1"
@@ -440,7 +445,8 @@ object GatewayPlaybackResolver {
             "User-Agent" to PlayerRuntimeConfig.pageUserAgent.ifBlank { OrizonStreamClient.USER_AGENT },
             "Accept" to "application/json",
             "X-Requested-With" to packageHeader(),
-            "Referer" to "$origin/",
+            "Referer" to configuredReferer("$origin/"),
+            "Origin" to origin,
         )
         val body = fetchBodyLegacy(apiUrl, hdrs, acceptJson = true) ?: return null
         return parseApiJson(body, playerUrl)
@@ -491,16 +497,25 @@ object GatewayPlaybackResolver {
         return "$scheme://$host$port"
     }
 
+    private fun configuredOrigin(fallback: String): String =
+        PlayerRuntimeConfig.playbackOrigin.ifBlank { fallback }
+
+    private fun configuredReferer(fallback: String): String =
+        PlayerRuntimeConfig.playbackReferer.ifBlank { fallback }
+
     private fun buildResolvedFromHtml(
         gatewayUrl: String,
         extracted: GatewayExtracted,
         reqHeaders: Map<String, String>,
     ): Resolved {
-        val origin = originOf(gatewayUrl)
-        val referer = if (origin.isNotEmpty()) "$origin/" else (reqHeaders["Referer"] ?: "")
+        val origin = configuredOrigin(originOf(gatewayUrl))
+        val referer = configuredReferer(
+            if (origin.isNotEmpty()) "$origin/" else (reqHeaders["Referer"] ?: ""),
+        )
         val merged = linkedMapOf(
             "User-Agent" to mediaUa(),
             "Referer" to referer,
+            "Origin" to origin,
         )
         if (extracted.authToken.isNotEmpty()) {
             merged[licenseAuthHeader()] = extracted.authToken

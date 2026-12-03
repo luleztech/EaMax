@@ -124,6 +124,8 @@ const ControlCenterSection = () => {
     resumePlayback: true,
     gatewayPolicy: {
       appPackageHeader: 'com.washatv',
+      referer: '',
+      origin: '',
       mediaUserAgent: 'ExoPlayer',
       warmCookies: true,
       resolveEmbedApi: true,
@@ -170,6 +172,8 @@ const ControlCenterSection = () => {
         resumePlayback: pc.resumePlayback !== false,
         gatewayPolicy: {
           appPackageHeader: gp.appPackageHeader || 'com.washatv',
+          referer: gp.referer || '',
+          origin: gp.origin || '',
           mediaUserAgent: gp.mediaUserAgent || 'ExoPlayer',
           warmCookies: gp.warmCookies !== false,
           resolveEmbedApi: gp.resolveEmbedApi !== false,
@@ -216,6 +220,8 @@ const ControlCenterSection = () => {
         resumePlayback: playerConfig.resumePlayback,
         gatewayPolicy: {
           appPackageHeader: playerConfig.gatewayPolicy?.appPackageHeader || 'com.washatv',
+          referer: playerConfig.gatewayPolicy?.referer || '',
+          origin: playerConfig.gatewayPolicy?.origin || '',
           mediaUserAgent: playerConfig.gatewayPolicy?.mediaUserAgent || 'ExoPlayer',
           warmCookies: playerConfig.gatewayPolicy?.warmCookies !== false,
           resolveEmbedApi: playerConfig.gatewayPolicy?.resolveEmbedApi !== false,
@@ -419,6 +425,38 @@ const ControlCenterSection = () => {
             autoCapitalize="none"
             autoCorrect={false}
             placeholder="com.washatv"
+            placeholderTextColor="#6b7280"
+          />
+          <Text style={cardStyles.fieldLabel}>Playback Referer (optional)</Text>
+          <TextInput
+            style={cardStyles.input}
+            value={playerConfig.gatewayPolicy?.referer || ''}
+            onChangeText={(t) =>
+              setPlayerConfig((p) => ({
+                ...p,
+                gatewayPolicy: { ...p.gatewayPolicy, referer: t },
+              }))
+            }
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="https://provider.example/"
+            placeholderTextColor="#6b7280"
+          />
+          <Text style={cardStyles.fieldLabel}>Playback Origin (optional)</Text>
+          <TextInput
+            style={cardStyles.input}
+            value={playerConfig.gatewayPolicy?.origin || ''}
+            onChangeText={(t) =>
+              setPlayerConfig((p) => ({
+                ...p,
+                gatewayPolicy: { ...p.gatewayPolicy, origin: t },
+              }))
+            }
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="https://provider.example"
             placeholderTextColor="#6b7280"
           />
           <Text style={cardStyles.fieldLabel}>Media User-Agent</Text>

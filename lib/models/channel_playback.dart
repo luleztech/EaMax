@@ -1,4 +1,5 @@
 import 'remote_config_bundle.dart';
+import '../player/playback_http_headers.dart';
 
 class ChannelPlaybackBundle {
   const ChannelPlaybackBundle({
@@ -128,9 +129,11 @@ class PlaybackStream {
         if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
       });
     }
+    final parsedUrl = parseInlineHeaders(json['url']?.toString() ?? '');
+    headers.addAll(parsedUrl.inlineHeaders);
     return PlaybackStream(
       priority: int.tryParse('${json['priority']}') ?? 0,
-      url: json['url']?.toString().trim() ?? '',
+      url: parsedUrl.url,
       drmType: (json['drmType'] ?? json['drm_type'] ?? 'NONE').toString().toUpperCase(),
       drmClearKey: json['drmClearKey']?.toString() ?? json['drm_clear_key']?.toString(),
       licenseUrl: json['licenseUrl']?.toString() ?? json['license_url']?.toString(),

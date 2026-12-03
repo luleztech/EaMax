@@ -94,6 +94,7 @@ video::-webkit-media-controls-timeline{display:none!important}
     String url,
     Map<String, String> headers, {
     int maxHeight = 360,
+    bool showNativeControls = false,
     String drmType = 'NONE',
     String licenseUrl = '',
     String clearKeyRaw = '',
@@ -115,16 +116,25 @@ video::-webkit-media-controls-timeline{display:none!important}
       licenseHeaders: licHdrs,
     ));
     final maxW = _widthForHeight(maxHeight);
+    final shellCss = showNativeControls
+        ? _shellCss.replaceAll(
+            RegExp(
+              r'video::-webkit-media-controls[^{}]*\{display:none!important\}',
+            ),
+            '',
+          )
+        : _shellCss;
+    final controls = showNativeControls ? 'controls' : '';
     return '''<!DOCTYPE html>
 <html><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<style>$_shellCss</style>
+<style>$shellCss</style>
 <script src="$_muxCdn"></script>
 <script id="shaka-script" src="$_shakaCdn" onerror="(function(){var s=document.createElement('script');s.src='$_shakaCdnFallback';document.head.appendChild(s);})();"></script>
 </head><body>
 <div id="spin">Connecting…</div>
-<video id="v" autoplay playsinline webkit-playsinline></video>
+<video id="v" autoplay playsinline webkit-playsinline $controls></video>
 <div id="err"></div>
 <script>
 (function(){
@@ -334,17 +344,26 @@ video::-webkit-media-controls-timeline{display:none!important}
       );
 
   /// Progressive file (mp4, webm) — Shaka or native video.
-  static String progressive(String url) {
+  static String progressive(String url, {bool showNativeControls = false}) {
     final urlJs = _jsString(url);
+    final shellCss = showNativeControls
+        ? _shellCss.replaceAll(
+            RegExp(
+              r'video::-webkit-media-controls[^{}]*\{display:none!important\}',
+            ),
+            '',
+          )
+        : _shellCss;
+    final controls = showNativeControls ? 'controls' : '';
     return '''<!DOCTYPE html>
 <html><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<style>$_shellCss</style>
+<style>$shellCss</style>
 <script src="$_shakaCdn"></script>
 </head><body>
 <div id="spin">Connecting…</div>
-<video id="v" autoplay playsinline webkit-playsinline></video>
+<video id="v" autoplay playsinline webkit-playsinline $controls></video>
 <div id="err"></div>
 <script>
 (function(){

@@ -24,8 +24,12 @@ object PlaybackBrowserHeaders {
             -1, 80, 443 -> ""
             else -> ":$p"
         }
-        val origin = tokenHeaders?.second ?: if (host.isNotEmpty()) "$scheme://$host$port" else ""
-        val referer = tokenHeaders?.first ?: if (origin.isNotEmpty()) {
+        val origin = tokenHeaders?.second
+            ?: PlayerRuntimeConfig.playbackOrigin.takeIf { it.isNotEmpty() }
+            ?: if (host.isNotEmpty()) "$scheme://$host$port" else ""
+        val referer = tokenHeaders?.first
+            ?: PlayerRuntimeConfig.playbackReferer.takeIf { it.isNotEmpty() }
+            ?: if (origin.isNotEmpty()) {
             if (origin.endsWith("/")) origin else "$origin/"
         } else {
             ""

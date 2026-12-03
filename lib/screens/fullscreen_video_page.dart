@@ -66,11 +66,19 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
 
   StreamSubscription<bool>? _playingSub;
   StreamSubscription<Tracks>? _tracksSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration>? _durationSub;
+  Timer? _controlsTimer;
 
   bool _webView = false;
   bool _useWebPlayer = false;
   bool _loading = true;
   bool _isPlaying = false;
+  bool _controlsVisible = true;
+  bool _muted = false;
+  bool _coverVideo = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
   bool _playbackConfirmed = false;
   bool _unavailableNotified = false;
 
@@ -99,6 +107,7 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
     unawaited(PlayerOrientation.enterFullscreenPlayer());
     WakelockPlus.enable();
     _init();
+    _scheduleControlsHide();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final o = MediaQuery.orientationOf(context);
@@ -228,7 +237,9 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
   }
 
   Future<void> _notifyUnavailableAndExit() async {
-    if (!mounted || _unavailableNotified || _playbackConfirmed || _isPlaying) return;
+    if (!mounted || _unavailableNotified || _playbackConfirmed || _isPlaying) {
+      return;
+    }
     _unavailableNotified = true;
     if (mounted) Navigator.of(context).pop();
   }
@@ -270,11 +281,16 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
       await controller.setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
+            if (mounted) setState(() => _loading = true);
             // Stub reCAPTCHA as early as possible — never show "verify you are not a robot".
             controller.runJavaScript(kPhpGatewayRecoveryJs);
           },
           onPageFinished: (_) {
             controller.runJavaScript(kPhpGatewayRecoveryJs);
+            if (mounted) {
+              setState(() => _loading = false);
+              _scheduleControlsHide();
+            }
           },
           onNavigationRequest: (request) {
             final lower = request.url.toLowerCase();
@@ -301,9 +317,25 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
     _isPlaying = false;
     await _playingSub?.cancel();
     _playingSub = player.stream.playing.listen((playing) {
-      _isPlaying = playing;
-      if (playing && mounted) {
-        _playbackConfirmed = true;
+      if (!mounted) return;
+      setState(() {
+        _isPlaying = playing;
+        if (playing) _playbackConfirmed = true;
+      });
+      if (playing) {
+        _scheduleControlsHide();
+      }
+    });
+    _positionSub = player.stream.position.listen((position) {
+      if (!mounted ||
+          (position - _position).abs() < const Duration(milliseconds: 400)) {
+        return;
+      }
+      setState(() => _position = position);
+    });
+    _durationSub = player.stream.duration.listen((duration) {
+      if (mounted && duration != _duration) {
+        setState(() => _duration = duration);
       }
     });
 
@@ -430,6 +462,91 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
     } catch (e, st) {
       debugPrint('setVideoTrack: $e\n$st');
     }
+  }
+
+  void _scheduleControlsHide() {
+    _controlsTimer?.cancel();
+    _controlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && (_isPlaying || _webController != null)) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _showControls() {
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _scheduleControlsHide();
+  }
+
+  Future<void> _togglePlayback() async {
+    final player = _player;
+    if (player != null) {
+      if (_isPlaying) {
+        await player.pause();
+      } else {
+        await player.play();
+      }
+    } else if (_webController != null) {
+      setState(() => _isPlaying = !_isPlaying);
+      await _webController!.runJavaScript(
+        "(()=>{const v=document.querySelector('video');if(v){v.paused?v.play():v.pause();}})()",
+      );
+    }
+    _showControls();
+  }
+
+  Future<void> _seekTo(double seconds) async {
+    final target = Duration(milliseconds: (seconds * 1000).round());
+    final player = _player;
+    if (player != null) {
+      await player.seek(target);
+    } else if (_webController != null) {
+      await _webController!.runJavaScript(
+        "(()=>{const v=document.querySelector('video');if(v)v.currentTime=$seconds;})()",
+      );
+    }
+    if (mounted) setState(() => _position = target);
+  }
+
+  Future<void> _retryPlayback() async {
+    final webController = _webController;
+    if (webController != null) {
+      setState(() => _loading = true);
+      try {
+        await webController.reload();
+      } catch (error, stackTrace) {
+        debugPrint('WebView playback retry failed: $error\n$stackTrace');
+        if (mounted) setState(() => _loading = false);
+      }
+      return;
+    }
+    final player = _player;
+    if (player != null) {
+      setState(() {
+        _loading = true;
+        _position = Duration.zero;
+      });
+      try {
+        await player.open(
+          Media(widget.videoUrl, httpHeaders: widget.httpHeaders),
+        );
+        await player.play();
+        if (mounted) setState(() => _loading = false);
+      } catch (error, stackTrace) {
+        debugPrint('Playback retry failed: $error\n$stackTrace');
+        if (mounted) setState(() => _loading = false);
+      }
+    }
+  }
+
+  String _formatTime(Duration value) {
+    final seconds = value.inSeconds;
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    final remainder = (seconds % 60).toString().padLeft(2, '0');
+    return hours > 0
+        ? '$hours:${minutes.toString().padLeft(2, '0')}:$remainder'
+        : '$minutes:$remainder';
   }
 
   Future<void> _switchToWebView() async {
@@ -563,6 +680,9 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_tracksSub?.cancel());
     unawaited(_playingSub?.cancel());
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
+    _controlsTimer?.cancel();
     WakelockPlus.disable();
     unawaited(PlayerOrientation.exitFullscreenPlayer());
     _player?.dispose();
@@ -582,7 +702,13 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
         }
 
         final isLandscape = orientation == Orientation.landscape;
-        final videoFit = isLandscape ? BoxFit.cover : BoxFit.contain;
+        final videoFit = _coverVideo
+            ? BoxFit.cover
+            : (isLandscape ? BoxFit.cover : BoxFit.contain);
+        final hasOverlayControls =
+            !_useWebPlayer &&
+            widget.playbackMode != FlutterPlaybackMode.chewie &&
+            widget.playbackMode != FlutterPlaybackMode.nativeVideo;
 
         return Scaffold(
           backgroundColor: Colors.black,
@@ -599,10 +725,172 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
               ),
               if (_loading)
                 const Center(child: CircularProgressIndicator()),
+              if (hasOverlayControls && !_controlsVisible)
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _showControls,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              if (hasOverlayControls && _controlsVisible) ...[
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.72),
+                            Colors.transparent,
+                            Colors.transparent,
+                            Colors.black.withValues(alpha: 0.78),
+                          ],
+                          stops: const [0, 0.28, 0.62, 1],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: MediaQuery.paddingOf(context).top + 8,
+                  left: 12,
+                  right: 12,
+                  child: Row(
+                    children: [
+                      _playerButton(
+                        Icons.arrow_back_rounded,
+                        () => Navigator.of(context).maybePop(),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          widget.channelName?.trim().isNotEmpty == true
+                              ? widget.channelName!
+                              : 'Now playing',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      _playerButton(Icons.refresh_rounded, _retryPlayback),
+                    ],
+                  ),
+                ),
+                Center(
+                  child: _playerButton(
+                    _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    _togglePlayback,
+                    prominent: true,
+                  ),
+                ),
+                Positioned(
+                  left: 18,
+                  right: 18,
+                  bottom: MediaQuery.paddingOf(context).bottom + 14,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.channelId == null && _duration > Duration.zero)
+                        Row(
+                          children: [
+                            Text(
+                              _formatTime(_position),
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            Expanded(
+                              child: Slider(
+                                value: _position.inMilliseconds
+                                    .clamp(0, _duration.inMilliseconds)
+                                    .toDouble(),
+                                max: _duration.inMilliseconds.toDouble(),
+                                onChanged: (value) {
+                                  setState(() {
+                                    _position = Duration(
+                                      milliseconds: value.round(),
+                                    );
+                                  });
+                                },
+                                onChangeEnd: (value) =>
+                                    unawaited(_seekTo(value / 1000)),
+                                activeColor: Colors.white,
+                                inactiveColor: Colors.white30,
+                              ),
+                            ),
+                            Text(
+                              _formatTime(_duration),
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          _playerButton(
+                            _muted
+                                ? Icons.volume_off_rounded
+                                : Icons.volume_up_rounded,
+                            () async {
+                              setState(() => _muted = !_muted);
+                              final player = _player;
+                              if (player != null) {
+                                await player.setVolume(_muted ? 0 : 100);
+                              } else {
+                                await _webController?.runJavaScript(
+                                  "(()=>{const v=document.querySelector('video');if(v)v.muted=${_muted ? 'true' : 'false'};})()",
+                                );
+                              }
+                              _showControls();
+                            },
+                          ),
+                          const SizedBox(width: 8),
+                          _playerButton(
+                            _coverVideo
+                                ? Icons.fit_screen_rounded
+                                : Icons.crop_free_rounded,
+                            () {
+                              setState(() => _coverVideo = !_coverVideo);
+                              unawaited(
+                                _webController?.runJavaScript(
+                                  "(()=>{const v=document.querySelector('video');if(v)v.style.objectFit='${_coverVideo ? 'cover' : 'contain'}';})()",
+                                ),
+                              );
+                              _showControls();
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _playerButton(
+    IconData icon,
+    VoidCallback onPressed, {
+    bool prominent = false,
+  }) {
+    return IconButton(
+      onPressed: onPressed,
+      icon: Icon(icon, color: Colors.white),
+      iconSize: prominent ? 38 : 24,
+      style: IconButton.styleFrom(
+        backgroundColor: prominent
+            ? Colors.black.withValues(alpha: 0.5)
+            : Colors.black.withValues(alpha: 0.38),
+        fixedSize: Size.square(prominent ? 72 : 44),
+      ),
     );
   }
 }

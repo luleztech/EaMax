@@ -231,6 +231,8 @@ class RemoteGatewayPolicy {
     this.appPackageHeader = 'com.washatv',
     this.pageUserAgent =
         'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+    this.referer = '',
+    this.origin = '',
     this.mediaUserAgent = 'ExoPlayer',
     this.warmCookies = true,
     this.resolveEmbedApi = true,
@@ -240,6 +242,8 @@ class RemoteGatewayPolicy {
 
   final String appPackageHeader;
   final String pageUserAgent;
+  final String referer;
+  final String origin;
   final String mediaUserAgent;
   final bool warmCookies;
   final bool resolveEmbedApi;
@@ -255,6 +259,8 @@ class RemoteGatewayPolicy {
       pageUserAgent: json['pageUserAgent']?.toString().trim().isNotEmpty == true
           ? json['pageUserAgent'].toString().trim()
           : const RemoteGatewayPolicy().pageUserAgent,
+      referer: json['referer']?.toString().trim() ?? '',
+      origin: json['origin']?.toString().trim() ?? '',
       mediaUserAgent: json['mediaUserAgent']?.toString().trim().isNotEmpty == true
           ? json['mediaUserAgent'].toString().trim()
           : 'ExoPlayer',
@@ -272,6 +278,8 @@ class RemoteGatewayPolicy {
   Map<String, dynamic> toJson() => {
         'appPackageHeader': appPackageHeader,
         'pageUserAgent': pageUserAgent,
+        'referer': referer,
+        'origin': origin,
         'mediaUserAgent': mediaUserAgent,
         'warmCookies': warmCookies,
         'resolveEmbedApi': resolveEmbedApi,

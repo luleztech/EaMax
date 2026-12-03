@@ -198,7 +198,14 @@ class WebStreamProbe {
 
     final uri = Uri.tryParse(playerUrl);
     if (uri == null || uri.host.isEmpty) return null;
-    final origin = '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+    final defaultOrigin =
+        '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+    final origin =
+        _headerValue(headers, 'Origin') ??
+        (policy.origin.isNotEmpty ? policy.origin : defaultOrigin);
+    final referer =
+        _headerValue(headers, 'Referer') ??
+        (policy.referer.isNotEmpty ? policy.referer : '$origin/');
     final pkg = policy.appPackageHeader.trim().isNotEmpty
         ? policy.appPackageHeader.trim()
         : 'com.washatv';
@@ -224,7 +231,8 @@ class WebStreamProbe {
             ..['X-Requested-With'] = pkg
             ..['Accept'] =
                 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-            ..['Referer'] = '$origin/';
+            ..['Referer'] = referer
+            ..['Origin'] = origin;
           final warm = await http
               .get(uri, headers: warmHeaders)
               .timeout(const Duration(seconds: 15));
@@ -240,15 +248,15 @@ class WebStreamProbe {
       return null;
     }
 
-    final apiUrl = _findEmbedApiUrl(playerUrl, pageHtml ?? '');
+    final apiUrl = _findEmbedApiUrl(playerUrl, pageHtml);
     if (apiUrl == null || apiUrl.isEmpty) return null;
 
     final hdrs = <String, String>{
       'User-Agent': pageUa,
       'Accept': 'application/json',
       'X-Requested-With': pkg,
-      'Referer': '$origin/',
-      if (headers['Origin'] != null) 'Origin': headers['Origin']!,
+      'Referer': referer,
+      'Origin': origin,
     };
 
     try {
@@ -276,7 +284,7 @@ class WebStreamProbe {
               : 'NONE';
       final playHeaders = <String, String>{
         'User-Agent': mediaUa,
-        'Referer': '$origin/',
+        'Referer': referer,
         'Origin': origin,
         if (authXmlToken.isNotEmpty) licenseAuth: authXmlToken,
       };
@@ -293,6 +301,16 @@ class WebStreamProbe {
     } catch (_) {
       return null;
     }
+  }
+
+  static String? _headerValue(Map<String, String> headers, String name) {
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == name.toLowerCase() &&
+          entry.value.trim().isNotEmpty) {
+        return entry.value.trim();
+      }
+    }
+    return null;
   }
 
   static String? _findEmbedApiUrl(String gatewayUrl, String html) {

@@ -53,7 +53,8 @@ class PlaybackOrchestrator {
     required HeadersExtractor extractHeaders,
     required AudioLanguageExtractor extractAudioLanguage,
   }) async {
-    final url = session.url;
+    final parsedUrl = parseInlineHeaders(session.url);
+    final url = parsedUrl.url;
     if (url.isEmpty) return;
 
     unawaited(PlaybackAnalytics.trackChannelOpen(
@@ -94,7 +95,11 @@ class PlaybackOrchestrator {
     final licenseForWeb =
         licenseRelay.isNotEmpty ? licenseRelay : realLicense;
     final token = extractToken(channelData);
-    final playbackHeaders = extractHeaders(channelData);
+    final playbackHeaders = <String, String>{
+      ...extractHeaders(channelData),
+      ...session.primaryStream.headers,
+      ...parsedUrl.inlineHeaders,
+    };
     final audioLanguage = _resolveAudioLanguage(channelData, policy);
     final merged = mergePlaybackHeaders(url, playbackHeaders);
     final hasNvAuth =
@@ -198,7 +203,8 @@ class PlaybackOrchestrator {
     required HeadersExtractor extractHeaders,
     required AudioLanguageExtractor extractAudioLanguage,
   }) async {
-    if (url.isEmpty) return;
+    final parsedUrl = parseInlineHeaders(url);
+    if (parsedUrl.url.isEmpty) return;
 
     final policy = policyOverride ?? _globalPolicy;
     unawaited(_syncNativePolicy(policy));
@@ -213,7 +219,7 @@ class PlaybackOrchestrator {
 
     final primary = PlaybackStream(
       priority: 0,
-      url: url,
+      url: parsedUrl.url,
       drmType: (channelData?['drmType'] ?? channelData?['drm_type'] ?? 'NONE')
           .toString()
           .toUpperCase(),
@@ -221,7 +227,7 @@ class PlaybackOrchestrator {
           channelData?['drm_clear_key']?.toString(),
       licenseUrl: channelData?['licenseUrl']?.toString() ??
           channelData?['license_url']?.toString(),
-      headers: extractHeaders(channelData),
+      headers: {...extractHeaders(channelData), ...parsedUrl.inlineHeaders},
     );
 
     final session = PlaybackSession(

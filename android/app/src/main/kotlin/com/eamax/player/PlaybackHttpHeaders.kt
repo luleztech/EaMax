@@ -17,8 +17,9 @@ object PlaybackHttpHeaders {
     )
 
     /**
-     * Direct playlists and files. Page headers (Origin, Referer of the stream host,
-     * Sec-Fetch-Dest: document) make these HTTP(S) servers return 403.
+     * Direct playlists and files. Browser-navigation headers (Sec-Fetch-Dest: document,
+     * etc.) and same-host default Origin/Referer
+     * make these HTTP(S) servers return 403; explicit admin/API headers are retained.
      * `.php` gateways and `tok_<jwt>` CDNs are not direct media.
      */
     fun isDirectMediaUrl(rawUrl: String): Boolean {
@@ -34,8 +35,17 @@ object PlaybackHttpHeaders {
         // Path extension, ?format=m3u8 style hints, tokenised paths (index.m3u8;jsessionid,
         // /index.m3u8/), upper-case / percent-encoded names and raw IPTV panel links
         // (http://ip:port/live/user/pass/1) are all direct media — never page headers.
-        return StreamUrlClassifier.hasMediaSignature(trimmed)
+        if (StreamUrlClassifier.hasMediaSignature(trimmed)) return true
+        return scheme == "http" && !isDocumentPath(path)
     }
+
+    private fun isDocumentPath(path: String): Boolean =
+        path.endsWith(".html") ||
+            path.endsWith(".htm") ||
+            path.endsWith(".asp") ||
+            path.endsWith(".aspx") ||
+            path.endsWith(".cgi") ||
+            path.endsWith(".jsp")
 
     fun defaultsForUrl(rawUrl: String): Map<String, String> {
         val trimmed = rawUrl.trim()
@@ -50,6 +60,12 @@ object PlaybackHttpHeaders {
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
                 "Connection" to "keep-alive",
             )
+            PlayerRuntimeConfig.playbackReferer.takeIf { it.isNotEmpty() }?.let {
+                headers["Referer"] = it
+            }
+            PlayerRuntimeConfig.playbackOrigin.takeIf { it.isNotEmpty() }?.let {
+                headers["Origin"] = it
+            }
             // Bare-IP IPTV panels often 403 without a matching Referer.
             val host = uri.host.orEmpty()
             if (host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))) {
@@ -58,8 +74,8 @@ object PlaybackHttpHeaders {
                     else -> ":${uri.port}"
                 }
                 val origin = "${uri.scheme}://$host$port"
-                headers["Referer"] = "$origin/"
-                headers["Origin"] = origin
+                headers.putIfAbsent("Referer", "$origin/")
+                headers.putIfAbsent("Origin", origin)
             }
             return headers
         }
@@ -70,8 +86,12 @@ object PlaybackHttpHeaders {
         }
         val cdnOrigin = "${uri.scheme}://${uri.host}$port"
         val tokenPair = CdnTokenHeaders.refererOriginForUrl(trimmed)
-        val referer = tokenPair?.first ?: "$cdnOrigin/"
-        val origin = tokenPair?.second ?: cdnOrigin
+        val referer = tokenPair?.first
+            ?: PlayerRuntimeConfig.playbackReferer.takeIf { it.isNotEmpty() }
+            ?: "$cdnOrigin/"
+        val origin = tokenPair?.second
+            ?: PlayerRuntimeConfig.playbackOrigin.takeIf { it.isNotEmpty() }
+            ?: cdnOrigin
 
         val headers = linkedMapOf(
             "Referer" to referer,
@@ -138,10 +158,14 @@ object PlaybackHttpHeaders {
             if (host.isNotEmpty() && !isBareIp) {
                 val originKey = merged.keys.firstOrNull { it.equals("Origin", ignoreCase = true) }
                 val refererKey = merged.keys.firstOrNull { it.equals("Referer", ignoreCase = true) }
-                if (originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
+                val originExplicit = sessionHeaders.keys.any { it.equals("Origin", ignoreCase = true) } ||
+                    PlayerRuntimeConfig.playbackOrigin.isNotEmpty()
+                val refererExplicit = sessionHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
+                    PlayerRuntimeConfig.playbackReferer.isNotEmpty()
+                if (!originExplicit && originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
                     merged.remove(originKey)
                 }
-                if (refererKey != null && merged[refererKey].orEmpty().lowercase().contains(host)) {
+                if (!refererExplicit && refererKey != null && merged[refererKey].orEmpty().lowercase().contains(host)) {
                     merged.remove(refererKey)
                 }
             }

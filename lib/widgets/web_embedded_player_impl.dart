@@ -217,12 +217,13 @@ class _WebEmbeddedPlayerState extends State<WebEmbeddedPlayer> {
         return WebPlayerHtml.shaka(
           url,
           headers,
+          showNativeControls: true,
           drmType: drm.drmType,
           licenseUrl: drm.licenseUrl,
           clearKeyRaw: drm.clearKeyRaw,
         );
       case WebResolvedKind.progressive:
-        return WebPlayerHtml.progressive(url);
+        return WebPlayerHtml.progressive(url, showNativeControls: true);
       case WebResolvedKind.gatewayEmbed:
         return WebPlayerHtml.gatewayEmbed(url);
     }
