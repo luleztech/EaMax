@@ -52,6 +52,26 @@ void main() {
     expect(isDirectMediaUrl('https://embed.example/watch.html'), isFalse);
   });
 
+  test('direct media does not inherit gateway-wide page headers', () {
+    final headers = playbackHttpHeaders(
+      'https://cdn.example/live.m3u8',
+      gatewayPolicy: const RemoteGatewayPolicy(
+        referer: 'https://portal.example/watch',
+        origin: 'https://portal.example',
+      ),
+    );
+
+    expect(headers.containsKey('Referer'), isFalse);
+    expect(headers.containsKey('Origin'), isFalse);
+  });
+
+  test('bare-IP IPTV starts without page headers', () {
+    final headers = playbackHttpHeaders('http://10.0.0.8:8080/live/user/pass/1');
+
+    expect(headers.containsKey('Referer'), isFalse);
+    expect(headers.containsKey('Origin'), isFalse);
+  });
+
   test('explicit Referer and Origin survive direct-media header cleanup', () {
     final headers = mergePlaybackHeaders('https://cdn.example/live.m3u8', {
       'referer': 'https://portal.example/',

@@ -1,5 +1,6 @@
 import './cdn_token_headers.dart';
 import '../services/remote_config_service.dart';
+import '../models/remote_config_bundle.dart';
 import 'stream_url_utils.dart';
 
 const _chromeMobileUa =
@@ -47,7 +48,10 @@ bool _isDocumentPath(String path) {
 /// CDNs / `.php` gateways often reject players without browser-like headers.
 /// Tokenized Azam/Nagra URLs (`tok_<jwt>`) require Referer/Origin from the JWT `url` field.
 /// Direct media avoids browser-navigation headers, but honors explicit API/admin headers.
-Map<String, String> playbackHttpHeaders(String rawUrl) {
+Map<String, String> playbackHttpHeaders(
+  String rawUrl, {
+  RemoteGatewayPolicy? gatewayPolicy,
+}) {
   final u = rawUrl.trim();
   if (u.isEmpty) return const {};
   Uri parsed;
@@ -59,28 +63,18 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
   if (!parsed.hasScheme || !parsed.hasAuthority) return const {};
   if (parsed.scheme != 'http' && parsed.scheme != 'https') return const {};
 
+  final policy =
+      gatewayPolicy ?? RemoteConfigService.playerConfig.gatewayPolicy;
   if (isDirectMediaUrl(u)) {
-    final headers = <String, String>{
+    return {
       'User-Agent': _pageUserAgent(),
       'Accept': '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
       'Connection': 'keep-alive',
     };
-    final policy = RemoteConfigService.playerConfig.gatewayPolicy;
-    if (policy.referer.isNotEmpty) headers['Referer'] = policy.referer;
-    if (policy.origin.isNotEmpty) headers['Origin'] = policy.origin;
-    // Bare-IP IPTV panels often 403 without a matching Referer.
-    final host = parsed.host;
-    if (RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host)) {
-      final origin = '${parsed.scheme}://${parsed.authority}';
-      headers.putIfAbsent('Referer', () => '$origin/');
-      headers.putIfAbsent('Origin', () => origin);
-    }
-    return headers;
   }
 
   final cdnOrigin = '${parsed.scheme}://${parsed.authority}';
-  final policy = RemoteConfigService.playerConfig.gatewayPolicy;
   final tokenHeaders = CdnTokenHeaders.refererOriginForUrl(u);
   final referer =
       tokenHeaders?['referer'] ??
@@ -157,7 +151,7 @@ Map<String, String> mergePlaybackHeaders(
     );
     final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
     final isBareIp = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host);
-    // Keep Referer/Origin for bare-IP IPTV (they 403 without it).
+    // Preserve explicit page headers for bare-IP IPTV; remove same-host defaults from named CDNs.
     if (host.isNotEmpty && !isBareIp) {
       final apiHeaderNames =
           fromApi?.keys.map((key) => key.trim().toLowerCase()).toSet() ??
@@ -165,13 +159,11 @@ Map<String, String> mergePlaybackHeaders(
       final origin = merged['Origin'];
       final referer = merged['Referer'];
       if (!apiHeaderNames.contains('origin') &&
-          RemoteConfigService.playerConfig.gatewayPolicy.origin.isEmpty &&
           origin != null &&
           origin.toLowerCase().contains(host)) {
         merged.remove('Origin');
       }
       if (!apiHeaderNames.contains('referer') &&
-          RemoteConfigService.playerConfig.gatewayPolicy.referer.isEmpty &&
           referer != null &&
           referer.toLowerCase().contains(host)) {
         merged.remove('Referer');

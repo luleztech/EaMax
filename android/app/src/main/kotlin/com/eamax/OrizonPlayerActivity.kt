@@ -1,6 +1,7 @@
 package com.eamax
 
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -93,6 +95,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private val fallbackUrls = ArrayDeque<String>()
     private var handlingError = false
     private var sameFormatRetries = 0
+    private var triedPageHeaders = false
+    private var pageHeaderVariant: Map<String, String>? = null
     private var playlistResetReloads = 0
     private var networkRetries = 0
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -219,6 +223,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     private fun startInitialPlayback() {
         if (isActivityUnavailable()) return
+        triedPageHeaders = false
+        pageHeaderVariant = null
         val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
         Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
         if (classified == OrizonPlayerFactory.Format.GATEWAY ||
@@ -489,7 +495,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 exo.stop()
                 exo.clearMediaItems()
             }
-            factory.play(exo, session, format)
+            factory.play(exo, session, format, pageHeaderVariant)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start Exo format=$format", e)
             retryOrFail()
@@ -567,6 +573,23 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 return
             }
         }
+        val status = httpStatus(error)
+        if ((status == 403 || status == 404) && !triedPageHeaders) {
+            val headers = pageHeaderVariant ?: factory.requestHeaders(session)
+            val withPageHeaders = pageHeaders(headers, session.mpdUrl)
+            if (withPageHeaders != null) {
+                triedPageHeaders = true
+                pageHeaderVariant = withPageHeaders
+                Log.w(
+                    TAG,
+                    "HTTP $status — retry once with page headers " +
+                        "keys=${withPageHeaders.keys.sorted()}",
+                )
+                val format = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
+                startExo(format)
+                return
+            }
+        }
         if (isNetworkFailure(error) && networkRetries < MAX_NETWORK_RETRIES) {
             networkRetries += 1
             val delayMs = (1_500L * networkRetries).coerceAtMost(10_000L)
@@ -612,6 +635,33 @@ class OrizonPlayerActivity : AppCompatActivity() {
             message.contains("response code: 404")
     }
 
+    private fun httpStatus(error: PlaybackException): Int? =
+        generateSequence(error as Throwable) { it.cause }
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull()
+            ?.responseCode
+
+    private fun pageHeaders(
+        headers: Map<String, String>,
+        rawUrl: String,
+    ): LinkedHashMap<String, String>? {
+        if (headers.keys.any { it.equals("Referer", ignoreCase = true) }) return null
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val port = when (uri.port) {
+            -1, 80, 443 -> ""
+            else -> ":${uri.port}"
+        }
+        val origin = "$scheme://$host$port"
+        return LinkedHashMap(headers).apply {
+            keys.filter { it.equals("Origin", ignoreCase = true) }.toList().forEach(::remove)
+            put("Origin", origin)
+            put("Referer", "$origin/")
+        }
+    }
+
     private fun retryOrFail(httpAccessError: Boolean = false) {
         if (isActivityUnavailable()) return
         val locked = factory.lockedFormat(session.mpdUrl)
@@ -638,6 +688,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
         val nextUrl = fallbackUrls.removeFirstOrNull()
         if (nextUrl != null) {
             Log.w(TAG, "retry fallback url=${safeUrlForLogs(nextUrl)}")
+            triedPageHeaders = false
+            pageHeaderVariant = null
             session = session.copy(
                 mpdUrl = nextUrl,
                 licenseUrl = "",
@@ -736,6 +788,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private fun retryPlayback() {
         val exo = player
         if (exo != null) {
+            triedPageHeaders = false
+            pageHeaderVariant = null
             exo.seekToDefaultPosition()
             exo.prepare()
             exo.play()

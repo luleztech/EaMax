@@ -138,7 +138,12 @@ class OrizonPlayerFactory(private val context: Context) {
             }
     }
 
-    fun play(player: ExoPlayer, session: StreamSession, formatOverride: Format? = null) {
+    fun play(
+        player: ExoPlayer,
+        session: StreamSession,
+        formatOverride: Format? = null,
+        requestHeadersOverride: Map<String, String>? = null,
+    ) {
         val url = session.mpdUrl.trim()
         require(url.isNotEmpty()) { "URL cannot be empty" }
         val format = formatOverride ?: classify(url)
@@ -164,7 +169,7 @@ class OrizonPlayerFactory(private val context: Context) {
             "play format=$format drm=${playSession.drmType} " +
                 "keys=${playSession.drmData.keys?.size ?: 0} url=${safeUrlForLogs(url)}",
         )
-        val headers = buildHeaders(playSession)
+        val headers = requestHeadersOverride ?: buildHeaders(playSession)
         val dataSource = OrizonStreamClient.dataSourceFactory(headers)
         val mediaItem = buildMediaItem(playSession, format, headers)
         val factory = mediaSourceFactory(format, dataSource)

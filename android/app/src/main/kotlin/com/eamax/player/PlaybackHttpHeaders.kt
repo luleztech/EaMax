@@ -17,9 +17,8 @@ object PlaybackHttpHeaders {
     )
 
     /**
-     * Direct playlists and files. Browser-navigation headers (Sec-Fetch-Dest: document,
-     * etc.) and same-host default Origin/Referer
-     * make these HTTP(S) servers return 403; explicit admin/API headers are retained.
+     * Direct playlists and files. Browser-navigation headers and gateway-wide Origin/Referer
+     * defaults can make stream hosts return 403; explicit per-stream headers are retained.
      * `.php` gateways and `tok_<jwt>` CDNs are not direct media.
      */
     fun isDirectMediaUrl(rawUrl: String): Boolean {
@@ -54,30 +53,12 @@ object PlaybackHttpHeaders {
         if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) return emptyMap()
 
         if (isDirectMediaUrl(trimmed)) {
-            val headers = linkedMapOf(
+            return linkedMapOf(
                 "User-Agent" to PlayerRuntimeConfig.pageUserAgent.ifBlank { OrizonStreamClient.USER_AGENT },
                 "Accept" to "*/*",
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
                 "Connection" to "keep-alive",
             )
-            PlayerRuntimeConfig.playbackReferer.takeIf { it.isNotEmpty() }?.let {
-                headers["Referer"] = it
-            }
-            PlayerRuntimeConfig.playbackOrigin.takeIf { it.isNotEmpty() }?.let {
-                headers["Origin"] = it
-            }
-            // Bare-IP IPTV panels often 403 without a matching Referer.
-            val host = uri.host.orEmpty()
-            if (host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))) {
-                val port = when (uri.port) {
-                    -1, 80, 443 -> ""
-                    else -> ":${uri.port}"
-                }
-                val origin = "${uri.scheme}://$host$port"
-                headers.putIfAbsent("Referer", "$origin/")
-                headers.putIfAbsent("Origin", origin)
-            }
-            return headers
         }
 
         val port = when (uri.port) {
@@ -154,14 +135,12 @@ object PlaybackHttpHeaders {
             drop.forEach { merged.remove(it) }
             val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()?.lowercase().orEmpty()
             val isBareIp = host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))
-            // Keep Referer/Origin for bare-IP IPTV (they 403 without it). Strip for named CDNs.
+            // Preserve explicit page headers for bare-IP IPTV; remove same-host headers from named CDNs.
             if (host.isNotEmpty() && !isBareIp) {
                 val originKey = merged.keys.firstOrNull { it.equals("Origin", ignoreCase = true) }
                 val refererKey = merged.keys.firstOrNull { it.equals("Referer", ignoreCase = true) }
-                val originExplicit = sessionHeaders.keys.any { it.equals("Origin", ignoreCase = true) } ||
-                    PlayerRuntimeConfig.playbackOrigin.isNotEmpty()
-                val refererExplicit = sessionHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
-                    PlayerRuntimeConfig.playbackReferer.isNotEmpty()
+                val originExplicit = sessionHeaders.keys.any { it.equals("Origin", ignoreCase = true) }
+                val refererExplicit = sessionHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
                 if (!originExplicit && originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
                     merged.remove(originKey)
                 }
