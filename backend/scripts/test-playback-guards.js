@@ -28,7 +28,51 @@ function test(name, fn) {
 // ---------- behaviour (server) ----------
 process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://user:pass@localhost:5432/x';
 const svc = require('../src/services/embedPlaybackService');
-const { playbackRateLimitKey } = require('../src/middleware/rateLimiter');
+const {
+  playbackRateLimitKey,
+  catalogRateLimitKey,
+  userRateLimitKey,
+} = require('../src/middleware/rateLimiter');
+
+test('catalog and user quotas are isolated per stable device ID', () => {
+  const firstDevice = {
+    originalUrl: '/api/channels',
+    headers: {
+      'x-app-bundle': 'com.eamax',
+      'x-device-id': '0123456789abcdef0123456789abcdef',
+      'x-forwarded-for': '203.0.113.8',
+    },
+    ip: '127.0.0.1',
+  };
+  const sameDeviceOtherNetwork = {
+    ...firstDevice,
+    headers: { ...firstDevice.headers, 'x-forwarded-for': '203.0.113.9' },
+  };
+  const secondDevice = {
+    ...firstDevice,
+    headers: { ...firstDevice.headers, 'x-device-id': 'fedcba9876543210fedcba9876543210' },
+  };
+
+  assert.strictEqual(catalogRateLimitKey(firstDevice), catalogRateLimitKey(sameDeviceOtherNetwork));
+  assert.notStrictEqual(catalogRateLimitKey(firstDevice), catalogRateLimitKey(secondDevice));
+  assert.notStrictEqual(
+    userRateLimitKey({
+      ...firstDevice,
+      originalUrl: '/api/users/User-ABC123',
+    }),
+    userRateLimitKey({
+      ...secondDevice,
+      originalUrl: '/api/users/User-ABC123',
+    }),
+  );
+  assert.strictEqual(
+    catalogRateLimitKey({
+      ...firstDevice,
+      headers: { ...firstDevice.headers, 'x-device-id': 'not-a-device-id' },
+    }),
+    'catalog:com.eamax:203.0.113.8',
+  );
+});
 
 test('withoutPageHeaders strips Referer/Origin/X-Requested-With (any case) only', () => {
   const out = svc.__test.withoutPageHeaders({

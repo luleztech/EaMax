@@ -1,5 +1,32 @@
 // API Configuration for EaMax App
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 const API_BASE_URL = 'https://eamax-production.up.railway.app';
+const DEVICE_ID_STORAGE_KEY = '@eamax:deviceId';
+
+let deviceIdPromise;
+
+async function getDeviceId() {
+  if (!deviceIdPromise) {
+    deviceIdPromise = (async () => {
+      const saved = (await AsyncStorage.getItem(DEVICE_ID_STORAGE_KEY) || '').trim().toLowerCase();
+      if (/^[a-f0-9]{32}$/.test(saved)) return saved;
+
+      const deviceId = Array.from({ length: 32 }, () =>
+        Math.floor(Math.random() * 16).toString(16),
+      ).join('');
+      await AsyncStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+      return deviceId;
+    })();
+  }
+
+  try {
+    return await deviceIdPromise;
+  } catch (error) {
+    deviceIdPromise = undefined;
+    throw error;
+  }
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -22,12 +49,14 @@ function isTransientNetworkError(error) {
 
 async function apiRequestOnce(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
+  const deviceId = await getDeviceId();
 
   const defaultOptions = {
     headers: {
       'Content-Type': 'application/json',
       'X-App-Version': '1.3.29',
       'X-App-Bundle': 'com.eamax',
+      'X-Device-ID': deviceId,
     },
   };
 

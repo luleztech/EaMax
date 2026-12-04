@@ -61,6 +61,14 @@ function clientIp(req) {
   return req.ip || 'unknown';
 }
 
+/** Stable, opaque install identity; never trust arbitrary client text as a key. */
+function deviceRateLimitKey(req) {
+  const deviceId = String(req.headers['x-device-id'] || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(deviceId)) return null;
+  const digest = crypto.createHash('sha256').update(deviceId).digest('hex');
+  return `device:${digest}`;
+}
+
 function playbackTokenFromRequest(req) {
   const method = String(req.method || '').toUpperCase();
   const rawPath = String(req.originalUrl || req.url || '').split('?')[0];
@@ -138,22 +146,30 @@ function playbackRateLimitKey(req) {
   return `playback:${clientIp(req)}`;
 }
 
-/** Per-device-ish key for catalog reads so one shared edge IP does not block all users. */
+/** Keep catalog budgets per install so carrier NATs do not couple unrelated devices. */
 function catalogRateLimitKey(req) {
   const bundle = String(req.headers['x-app-bundle'] || '').trim();
+  const deviceKey = deviceRateLimitKey(req);
+  if (deviceKey) return `catalog:${bundle || 'app'}:${deviceKey}`;
   if (bundle === 'com.eamax') {
     return `catalog:${bundle}:${clientIp(req)}`;
   }
   return `catalog:${clientIp(req)}`;
 }
 
+const catalogDeviceMax = Number(process.env.RATE_LIMIT_CATALOG_MAX || 800);
+// Older app versions do not send X-Device-ID; leave ample headroom for carrier NATs.
+const catalogLegacyMax = Number(
+  process.env.RATE_LIMIT_CATALOG_LEGACY_MAX || Math.max(catalogDeviceMax, 20000),
+);
+
 /**
  * Read-heavy catalog routes (channels list, carousel, settings, matches).
- * Higher cap so home-screen refresh + resume does not blank the channel list.
+ * The legacy IP-only bucket has a larger cap because many mobile devices share one public IP.
  */
 const catalogLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number(process.env.RATE_LIMIT_CATALOG_MAX || 800),
+  max: (req) => (deviceRateLimitKey(req) ? catalogDeviceMax : catalogLegacyMax),
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Maombi mengi sana. Jaribu tena baadaye.' },
@@ -162,17 +178,21 @@ const catalogLimiter = rateLimit({
 });
 
 /**
- * Per-user API limiter — keyed by externalId so carrier NAT does not block all users.
+ * User API limits are scoped to the install when available, so devices sharing an account
+ * do not exhaust one another's allowance.
  */
 function userRateLimitKey(req) {
   const path = apiPath(req);
   const match = path.match(/\/api\/users\/([^/]+)/);
   const segment = match?.[1];
+  const deviceKey = deviceRateLimitKey(req);
   if (segment && segment !== 'register' && segment !== 'resolve-by-fcm') {
-    return `user:${decodeURIComponent(segment)}`;
+    return `user:${decodeURIComponent(segment)}${deviceKey ? `:${deviceKey}` : ''}`;
   }
   const ext = req.body?.externalId;
-  if (ext && String(ext).trim()) return `user:${String(ext).trim()}`;
+  if (ext && String(ext).trim()) {
+    return `user:${String(ext).trim()}${deviceKey ? `:${deviceKey}` : ''}`;
+  }
   return `user-ip:${clientIp(req)}`;
 }
 
@@ -274,5 +294,7 @@ module.exports = {
   userLimiter,
   playbackLimiter,
   playbackRateLimitKey,
+  catalogRateLimitKey,
+  userRateLimitKey,
   shouldSkipRateLimit,
 };

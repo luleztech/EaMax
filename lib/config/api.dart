@@ -1,4 +1,7 @@
+import 'dart:math';
+
 import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../interceptors/app_update_interceptor.dart';
 import '../models/api_exceptions.dart';
@@ -7,6 +10,34 @@ import '../utils/tz_payment_config.dart';
 import 'app_version.dart';
 
 const String apiBaseUrl = 'https://eamax-production.up.railway.app';
+const String _deviceIdStorageKey = 'eamax_device_id';
+
+Future<String>? _deviceIdFuture;
+
+Future<String> _loadOrCreateDeviceId() async {
+  final preferences = await SharedPreferences.getInstance();
+  final stored = preferences.getString(_deviceIdStorageKey)?.trim().toLowerCase();
+  if (stored != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(stored)) {
+    return stored;
+  }
+
+  final random = Random.secure();
+  final id = List<int>.generate(16, (_) => random.nextInt(256))
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
+  await preferences.setString(_deviceIdStorageKey, id);
+  return id;
+}
+
+Future<String> _getDeviceId() async {
+  final pending = _deviceIdFuture ??= _loadOrCreateDeviceId();
+  try {
+    return await pending;
+  } catch (_) {
+    _deviceIdFuture = null;
+    rethrow;
+  }
+}
 
 final Dio _dio = Dio(BaseOptions(
   baseUrl: apiBaseUrl,
@@ -25,9 +56,17 @@ final Dio _dio = Dio(BaseOptions(
 
 class _AppVersionHeaderInterceptor extends Interceptor {
   @override
-  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    options.headers['X-App-Version'] = appVersion;
-    handler.next(options);
+  void onRequest(
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    try {
+      options.headers['X-App-Version'] = appVersion;
+      options.headers['X-Device-ID'] = await _getDeviceId();
+      handler.next(options);
+    } catch (error) {
+      handler.reject(DioException(requestOptions: options, error: error));
+    }
   }
 }
 
