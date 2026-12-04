@@ -176,18 +176,41 @@ function pageContext(pageUrl) {
 }
 
 function tokenReferer(rawUrl) {
-  const match = String(rawUrl || '').match(/\/tok_([^.]+)\.([^.]+)\.([^/]+)\//);
+  const match = String(rawUrl || '').match(
+    /\/tok_([^.\/?#]+)\.([^.\/?#]+)\.([^/?#]+)(?=\/|[?#]|$)/,
+  );
   if (!match) return null;
   try {
     const payload = JSON.parse(Buffer.from(match[2], 'base64url').toString('utf8'));
     const allowed = String(payload.url || payload.referer || payload.origin || '').trim();
     if (!allowed) return null;
     const uri = new URL(allowed);
-    const origin = `${uri.protocol}//${uri.host}`;
-    return { referer: origin.endsWith('/') ? origin : `${origin}/`, origin };
+    if (uri.protocol !== 'http:' && uri.protocol !== 'https:') return null;
+    const origin = uri.origin;
+    uri.hash = '';
+    return { referer: uri.toString(), origin };
   } catch (_) {
     return null;
   }
+}
+
+function withTokenPlaybackHeaders(target, rawUrl) {
+  const tokenHeaders = tokenReferer(rawUrl);
+  if (!tokenHeaders) return target;
+
+  const next = { ...target };
+  const sourceHeaders = next.headers || next.stream_headers || next.streamHeaders;
+  const headers = sourceHeaders && typeof sourceHeaders === 'object'
+    ? { ...sourceHeaders }
+    : {};
+  const hasHeader = (name) =>
+    Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
+  if (!hasHeader('Referer')) headers.Referer = tokenHeaders.referer;
+  if (!hasHeader('Origin')) headers.Origin = tokenHeaders.origin;
+  next.headers = headers;
+  next.stream_headers = headers;
+  next.streamHeaders = headers;
+  return next;
 }
 
 function upstreamHeaders(targetUrl, ctx = {}) {
@@ -1568,7 +1591,7 @@ async function rewritePlayerUrl({ channelId, rawUrl, baseUrl, priority = null })
       };
     }
     const ext = playExtension(resolved);
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ sid: sealPlaybackSession(id) });
     if (priority != null && Number.isFinite(Number(priority))) params.set('p', String(Number(priority)));
     if (resolved.clearKeyRaw) params.set('ck', '1');
     const query = params.toString();
@@ -1691,9 +1714,10 @@ async function mapLimit(items, limit, fn) {
 
 function playerUrlFor(baseUrl, channelId, resolved) {
   const ext = playExtension(resolved);
+  const params = new URLSearchParams({ sid: sealPlaybackSession(channelId) });
   // Cache-bust stale clients that still open this URL as WIDEVINE with keys=0.
-  const qs = resolved?.clearKeyRaw ? '?ck=1' : '';
-  return `${baseUrl}/api/channels/${channelId}/play.${ext}${qs}`;
+  if (resolved?.clearKeyRaw) params.set('ck', '1');
+  return `${baseUrl}/api/channels/${channelId}/play.${ext}?${params}`;
 }
 
 /** Persist ClearKey onto the channel row so list/instant-open never ships WIDEVINE+empty keys. */
@@ -1725,17 +1749,18 @@ async function presentChannelRows(rows, baseUrl, options = {}) {
   const deadline = options.deadlineMs ? Date.now() + options.deadlineMs : null;
   return mapLimit(rows, 8, async (row) => {
     const raw = String(row.streamUrl || row.stream_url || '').trim();
-    if (!isEmbedPlaybackUrl(raw)) return row;
+    const withHeaders = withTokenPlaybackHeaders(row, raw);
+    if (!isEmbedPlaybackUrl(raw)) return withHeaders;
     const remaining = deadline == null ? 8000 : Math.max(0, deadline - Date.now());
     // SokaMax / embeds → proxied play.mpd for Exo (native Widevine, no Shaka 6001).
     if (isOnDeviceEmbedApiUrl(raw)) {
-      return presentResolvedEmbed(row, raw, baseUrl, { deadlineMs: remaining });
+      return presentResolvedEmbed(withHeaders, raw, baseUrl, { deadlineMs: remaining });
     }
     let resolved = peekCachedEmbed(raw);
     if (resolved === undefined) {
       if (remaining < 200) {
         resolveEmbedPlayback(raw).catch(() => {});
-        return ensureEmbedClientHeaders({ ...row, stream_url: raw, streamUrl: raw });
+        return ensureEmbedClientHeaders({ ...withHeaders, stream_url: raw, streamUrl: raw });
       }
       resolved = await Promise.race([
         resolveEmbedPlayback(raw),
@@ -1743,14 +1768,14 @@ async function presentChannelRows(rows, baseUrl, options = {}) {
       ]);
       if (resolved === undefined) {
         resolveEmbedPlayback(raw).catch(() => {});
-        return ensureEmbedClientHeaders({ ...row, stream_url: raw, streamUrl: raw });
+        return ensureEmbedClientHeaders({ ...withHeaders, stream_url: raw, streamUrl: raw });
       }
     }
     if (!resolved?.streamUrl) {
-      return ensureEmbedClientHeaders({ ...row, stream_url: raw, streamUrl: raw });
+      return ensureEmbedClientHeaders({ ...withHeaders, stream_url: raw, streamUrl: raw });
     }
     // Already resolved — present immediately (do not re-race with a 50ms deadline).
-    return presentResolvedEmbed(row, raw, baseUrl, { deadlineMs: Math.max(remaining, 5000) });
+    return presentResolvedEmbed(withHeaders, raw, baseUrl, { deadlineMs: Math.max(remaining, 5000) });
   });
 }
 
@@ -1759,14 +1784,15 @@ async function presentPlaybackForPlayer(playback, baseUrl) {
   const streams = [];
   let forceWeb = false;
   for (const stream of playback.streams) {
+    const withHeaders = withTokenPlaybackHeaders(stream, stream.url);
     const rewritten = await rewritePlayerUrl({
       channelId: playback.channelId,
-      rawUrl: stream.url,
+      rawUrl: withHeaders.url,
       baseUrl,
       priority: stream.priority,
     });
-    let next = { ...stream, url: rewritten.url };
-    const headerSrc = rewritten.originalEmbedUrl || stream.url;
+    let next = { ...withHeaders, url: rewritten.url };
+    const headerSrc = rewritten.originalEmbedUrl || withHeaders.url;
     // Order matters: DRM + clean headers for play.* must win over washa attach.
     if (rewritten.attachWashaHeaders && !isProxiedPlayUrl(rewritten.url)) {
       next = withWashaEmbedHeaders(next, headerSrc);
@@ -1865,6 +1891,45 @@ function openRelay(token) {
   if (!payload || !payload.u || !payload.exp || Number(payload.exp) < Date.now()) return null;
   if (!isPublicHttpUrl(payload.u)) return null;
   return payload;
+}
+
+function sealPlaybackSession(channelId) {
+  const encoded = Buffer.from(JSON.stringify({
+    channelId: Number(channelId),
+    exp: Date.now() + RELAY_TTL_MS,
+    nonce: crypto.randomBytes(12).toString('base64url'),
+  })).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', proxySecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function openPlaybackSession(token) {
+  try {
+    const [encoded, signature, extra] = String(token || '').split('.');
+    if (!encoded || !signature || extra) return null;
+    const provided = Buffer.from(signature, 'base64url');
+    const expected = crypto.createHmac('sha256', proxySecret()).update(encoded).digest();
+    if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    const channelId = Number(payload.channelId);
+    const expiresAt = Number(payload.exp);
+    if (
+      !Number.isInteger(channelId) ||
+      channelId <= 0 ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt < Date.now()
+    ) {
+      return null;
+    }
+    return { channelId, exp: expiresAt };
+  } catch (_) {
+    return null;
+  }
 }
 
 function relayTargetUrl(baseUrl, targetUrl, ctx) {
@@ -2758,7 +2823,18 @@ module.exports = {
   getChannelHealth,
   healChannel,
   refreshEmbedPlayback,
-  __test: { withoutPageHeaders, prefersBare, markBare, bareHosts, MPD_BODY_TTL_MS },
+  openPlaybackSession,
+  __test: {
+    withoutPageHeaders,
+    prefersBare,
+    markBare,
+    bareHosts,
+    MPD_BODY_TTL_MS,
+    tokenReferer,
+    withTokenPlaybackHeaders,
+    playerUrlFor,
+    openPlaybackSession,
+  },
   publicBaseUrl,
   isDirectMediaUrl,
   isEmbedPlaybackUrl,

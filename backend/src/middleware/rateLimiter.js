@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 
 const ADMIN_KEY = () => String(process.env.ADMIN_API_KEY || 'super-secret-admin-key').trim();
@@ -58,6 +59,48 @@ function clientIp(req) {
   const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   if (xff) return xff;
   return req.ip || 'unknown';
+}
+
+function playbackTokenFromRequest(req) {
+  if (String(req.method || '').toUpperCase() !== 'GET') return null;
+  const rawPath = String(req.originalUrl || req.url || '').split('?')[0];
+  if (rawPath.toLowerCase() === '/api/playback/relay') {
+    const token = req.query?.e;
+    return typeof token === 'string' && token ? { token } : null;
+  }
+  const match = rawPath.match(/^\/api\/playback\/dash\/([^/]+)\/[^/]+$/i);
+  if (match) return { token: match[1] };
+  const playerMatch = rawPath.match(/^\/api\/channels\/(\d+)\/play\.(?:m3u8|mpd|mp4)$/i);
+  const sessionToken = req.query?.sid;
+  if (playerMatch && typeof sessionToken === 'string' && sessionToken) {
+    return {
+      token: sessionToken,
+      sessionChannelId: playerMatch[1],
+    };
+  }
+  return null;
+}
+
+function playbackRateLimitKey(req) {
+  const requestToken = playbackTokenFromRequest(req);
+  if (requestToken) {
+    try {
+      const { openPlaybackSession, openRelay } =
+        require('../services/embedPlaybackService');
+      const payload = requestToken.sessionChannelId == null
+        ? openRelay(requestToken.token)
+        : openPlaybackSession(requestToken.token);
+      const matchesChannel = requestToken.sessionChannelId == null ||
+        String(payload?.channelId) === requestToken.sessionChannelId;
+      if (payload && matchesChannel) {
+        const digest = crypto.createHash('sha256').update(requestToken.token).digest('hex');
+        return `playback:token:${digest}`;
+      }
+    } catch (_) {
+      // Invalid or expired tokens remain subject to the client-IP limit.
+    }
+  }
+  return `playback:${clientIp(req)}`;
 }
 
 /** Per-device-ish key for catalog reads so one shared edge IP does not block all users. */
@@ -175,8 +218,8 @@ const authLimiter = rateLimit({
 });
 
 /**
- * Segment and playlist refreshes for one live channel. Catalog limits are too
- * low for a player polling HLS every few seconds.
+ * Segments use signed per-playback keys so carrier NATs do not share one bucket.
+ * Unauthenticated playback requests remain limited per client IP.
  */
 const playbackLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -184,7 +227,7 @@ const playbackLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Maombi mengi ya playback. Jaribu tena baadaye.' },
-  keyGenerator: (req) => `playback:${clientIp(req)}`,
+  keyGenerator: playbackRateLimitKey,
   skip: (req) => hasValidAdminKey(req),
 });
 
@@ -195,5 +238,6 @@ module.exports = {
   authLimiter,
   userLimiter,
   playbackLimiter,
+  playbackRateLimitKey,
   shouldSkipRateLimit,
 };
