@@ -211,12 +211,14 @@ class OrizonPlayerActivity : AppCompatActivity() {
         if (::loadingView.isInitialized) loadingView.visibility = View.VISIBLE
     }
 
+    private fun isActivityUnavailable(): Boolean = isFinishing || isDestroyed
+
     private fun hideLoading() {
         if (::loadingView.isInitialized) loadingView.visibility = View.GONE
     }
 
     private fun startInitialPlayback() {
-        if (isFinishing) return
+        if (isActivityUnavailable()) return
         val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
         Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
         if (classified == OrizonPlayerFactory.Format.GATEWAY ||
@@ -225,8 +227,14 @@ class OrizonPlayerActivity : AppCompatActivity() {
             resolveGatewayThenPlay()
         } else if (factory.needsProbe(session.mpdUrl)) {
             // Extension-less link (IPTV panel / tokenised CDN): sniff the real format first.
+            // Build ExoPlayer during the request so renderer setup does not add to startup.
+            try {
+                ensurePlayer()
+            } catch (e: Exception) {
+                Log.w(TAG, "pre-create player failed: ${e.message}")
+            }
             factory.detectFormatAsync(session) { sniffed ->
-                if (isFinishing) return@detectFormatAsync
+                if (isActivityUnavailable()) return@detectFormatAsync
                 Log.i(TAG, "sniffed format=$sniffed url=${safeUrlForLogs(session.mpdUrl)}")
                 val format = if (sniffed == OrizonPlayerFactory.Format.GATEWAY) {
                     OrizonPlayerFactory.Format.HLS
@@ -252,7 +260,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         // Build the player while the network resolve runs, so Exo is ready the moment the
         // stream URL arrives (decoder/renderer setup no longer adds to the wait).
         mainHandler.post {
-            if (!isFinishing && player == null && webViewEngine == null) {
+            if (!isActivityUnavailable() && player == null && webViewEngine == null) {
                 try {
                     ensurePlayer()
                 } catch (e: Exception) {
@@ -268,7 +276,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
                 null
             }
             mainHandler.post {
-                if (isFinishing) return@post
+                if (isActivityUnavailable()) return@post
                 if (resolved != null && resolved.streamUrl.isNotBlank()) {
                     session = GatewayPlaybackResolver.toStreamSession(session, resolved)
                     val format = factory.lockedFormat(session.mpdUrl)
@@ -321,7 +329,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun showQualityDialog() {
-        if (isFinishing) return
+        if (isActivityUnavailable()) return
         val qualities = listOf(
             StreamQuality.AUTO,
             StreamQuality.QUALITY_240P,
@@ -471,6 +479,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun startExo(format: OrizonPlayerFactory.Format, soft: Boolean = false) {
+        if (isActivityUnavailable()) return
         handlingError = false
         try {
             val exo = ensurePlayer()
@@ -488,6 +497,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun startWebView() {
+        if (isActivityUnavailable()) return
         handlingError = false
         // Prefer original embed URL for in-page player; resolved MPD is for Exo only.
         val webSession = if (gatewayFallbackUrl.isNotBlank() &&
@@ -546,7 +556,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
-        if (isFinishing || handlingError) return
+        if (isActivityUnavailable() || handlingError) return
         if (factory.isHlsPlaylistReset(error)) {
             if (playlistResetReloads < MAX_PLAYLIST_RESET_RELOADS) {
                 playlistResetReloads += 1
@@ -563,7 +573,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
             handlingError = true
             Log.w(TAG, "No network — retry $networkRetries in ${delayMs}ms (${error.cause?.message})")
             mainHandler.postDelayed({
-                if (isFinishing) return@postDelayed
+                if (isActivityUnavailable()) return@postDelayed
                 val format = factory.lockedFormat(session.mpdUrl) ?: OrizonPlayerFactory.Format.HLS
                 startExo(format, soft = true)
             }, delayMs)
@@ -603,6 +613,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun retryOrFail(httpAccessError: Boolean = false) {
+        if (isActivityUnavailable()) return
         val locked = factory.lockedFormat(session.mpdUrl)
         if (locked != null) {
             if (sameFormatRetries < MAX_SAME_FORMAT_RETRIES) {
@@ -869,7 +880,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun leavePlayer() {
-        if (isFinishing) return
+        if (isActivityUnavailable()) return
         try {
             setResult(RESULT_OK)
         } catch (_: Exception) {
@@ -907,7 +918,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
     }
 
     private fun showUnavailableAndFinish() {
-        if (isFinishing) return
+        if (isActivityUnavailable()) return
         hideLoading()
         try {
             val msg = getString(R.string.channel_unavailable_message)

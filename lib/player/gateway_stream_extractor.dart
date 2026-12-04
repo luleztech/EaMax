@@ -19,6 +19,8 @@ class GatewayExtracted {
 
 /// Port of Android [PhpGatewayExtractor] for Flutter Web / mobile WebView fetch path.
 class GatewayStreamExtractor {
+  static const _v2Key =
+      'C9aK2t8wS5m1vTvN3uR7hD4tV8s6c2b1x0y9z8w7v6u5t4s3r2q1';
   static const _streamFields = [
     'encryptedMpd',
     'encryptedStream',
@@ -51,7 +53,38 @@ class GatewayStreamExtractor {
     final blocked = html.trim().toLowerCase() == 'blocked' ||
         (html.length < 200 && html.toLowerCase().contains('blocked'));
     if (blocked) return null;
-    // Extract encrypted stream even if the page also loads reCAPTCHA scripts.
+
+    final v2Match = RegExp(
+      r'''window\.__PLAYER_CONFIG__\s*=\s*["']([^"']+)["']''',
+    ).firstMatch(html);
+    final configPayload = v2Match?.group(1);
+    if (configPayload != null && configPayload.isNotEmpty) {
+      final decryptedJson = _xorDecrypt(configPayload, _v2Key);
+      if (decryptedJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(decryptedJson);
+          if (decoded is Map) {
+            final keyPart = decoded['keyPart']?.toString() ?? '';
+            final payload = decoded['payload']?.toString() ?? '';
+            final keys = decoded['keys']?.toString() ?? '';
+            final streamUrl = payload.isNotEmpty && keyPart.isNotEmpty
+                ? _xorDecrypt(payload, keyPart)
+                : '';
+            if (streamUrl.toLowerCase().startsWith('http')) {
+              return GatewayExtracted(
+                streamUrl: streamUrl,
+                isHls: streamUrl.toLowerCase().contains('.m3u8'),
+                clearKeyRaw: keys.isNotEmpty && keyPart.isNotEmpty
+                    ? _xorDecrypt(keys, keyPart)
+                    : '',
+              );
+            }
+          }
+        } on FormatException {
+          // Fall through to the legacy encrypted-field format.
+        }
+      }
+    }
 
     final fields = _parseFields(html, requireStream: true);
     if (fields != null) return _toExtracted(fields);

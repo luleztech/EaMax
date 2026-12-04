@@ -1,5 +1,5 @@
 // Compatibility aliases deliberately preserve the old Ionicons snake_case API.
-// ignore_for_file: non_constant_identifier_names
+// ignore_for_file: non_constant_identifier_names, constant_identifier_names
 
 import 'package:flutter/material.dart';
 

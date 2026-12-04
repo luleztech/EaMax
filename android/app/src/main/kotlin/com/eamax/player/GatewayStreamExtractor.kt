@@ -1,6 +1,8 @@
 package com.eamax.player
 
 import android.util.Base64
+import org.json.JSONException
+import org.json.JSONObject
 
 /** Decrypted stream payload from PHP / HTML gateway pages. */
 data class GatewayExtracted(
@@ -12,6 +14,7 @@ data class GatewayExtracted(
 )
 
 object GatewayStreamExtractor {
+    private const val V2_KEY = "C9aK2t8wS5m1vTvN3uR7hD4tV8s6c2b1x0y9z8w7v6u5t4s3r2q1"
     private val streamFields = listOf(
         "encryptedMpd", "encryptedStream", "encryptedUrl", "encryptedHls",
         "encryptedDash", "encryptedManifest",
@@ -34,9 +37,40 @@ object GatewayStreamExtractor {
         // reCAPTCHA scripts alongside encryptedMpd/keyPart. Skipping extract forces
         // WebView and shows the captcha to users.
 
+        extractV2Config(html)?.let { return it }
         parseFields(html, requireStream = true)?.let { return it.toExtracted() }
         extractInlineDrm(html)?.let { return it }
         return null
+    }
+
+    private fun extractV2Config(html: String): GatewayExtracted? {
+        val encryptedConfig = Regex(
+            """window\.__PLAYER_CONFIG__\s*=\s*["']([^"']+)["']""",
+        ).find(html)?.groupValues?.getOrNull(1) ?: return null
+        val configJson = xorDecrypt(encryptedConfig, V2_KEY)
+        if (configJson.isEmpty()) return null
+
+        return try {
+            val config = JSONObject(configJson)
+            val keyPart = config.optString("keyPart")
+            val payload = config.optString("payload")
+            if (keyPart.isEmpty() || payload.isEmpty()) return null
+            val streamUrl = xorDecrypt(payload, keyPart)
+            if (!streamUrl.startsWith("http", ignoreCase = true)) return null
+
+            val encryptedKeys = config.optString("keys")
+            GatewayExtracted(
+                streamUrl = streamUrl,
+                isHls = streamUrl.contains(".m3u8", ignoreCase = true),
+                clearKeyRaw = if (encryptedKeys.isNotEmpty()) {
+                    xorDecrypt(encryptedKeys, keyPart)
+                } else {
+                    ""
+                },
+            )
+        } catch (_: JSONException) {
+            null
+        }
     }
 
     fun extractDrmFromHtml(html: String, fallbackStreamUrl: String = ""): GatewayExtracted? {

@@ -96,7 +96,7 @@ class NativeAndroidPlayer {
       'resumePlayback': resumePlayback,
       'networkTimeoutMs': networkTimeoutMs,
       'reconnectionPolicy': reconnectionPolicy,
-      if (gatewayPolicy != null) 'gatewayPolicy': gatewayPolicy,
+      'gatewayPolicy': ?gatewayPolicy,
     });
   }
 

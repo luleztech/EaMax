@@ -24,7 +24,7 @@ object MediaFormatProbe {
         OrizonStreamClient.okHttpClient.newBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
     }
 

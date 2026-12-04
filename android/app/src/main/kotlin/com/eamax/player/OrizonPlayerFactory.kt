@@ -15,10 +15,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
-import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -40,7 +36,6 @@ import com.eamax.domain.model.StreamSession
 import com.eamax.safeUrlForLogs
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.ArrayList
 
 /**
  * Orizon TV 1.7.1 player factory (`mi1` / DirectPlay).
@@ -104,52 +99,6 @@ class OrizonPlayerFactory(private val context: Context) {
                 return DiscontinuityTolerantAudioSink(base)
             }
 
-            override fun buildVideoRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                eventHandler: Handler,
-                eventListener: VideoRendererEventListener,
-                allowedVideoJoiningTimeMs: Long,
-                out: ArrayList<Renderer>,
-            ) {
-                out.add(
-                    object : MediaCodecVideoRenderer(
-                        context,
-                        mediaCodecSelector,
-                        allowedVideoJoiningTimeMs,
-                        enableDecoderFallback,
-                        eventHandler,
-                        eventListener,
-                        MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY,
-                    ) {
-                        override fun shouldDropBuffersToKeyframe(
-                            earlyUs: Long,
-                            elapsedRealtimeUs: Long,
-                            isLastBuffer: Boolean,
-                        ): Boolean = false
-
-                        override fun shouldDropOutputBuffer(
-                            earlyUs: Long,
-                            elapsedRealtimeUs: Long,
-                            isLastBuffer: Boolean,
-                        ): Boolean {
-                            // A negative earlyUs means the frame is late. HTTP MPEG-TS
-                            // clocks jump; dropping those frames is the visible scratch.
-                            if (earlyUs > -LATE_FRAME_GRACE_US) return false
-                            return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
-                        }
-
-                        override fun shouldForceRenderOutputBuffer(
-                            earlyUs: Long,
-                            elapsedSinceLastRenderUs: Long,
-                        ): Boolean {
-                            return earlyUs < 0 && elapsedSinceLastRenderUs > 30_000L
-                        }
-                    },
-                )
-            }
         }.apply {
             setEnableDecoderFallback(true)
             setEnableAudioTrackPlaybackParams(false)
@@ -288,8 +237,8 @@ class OrizonPlayerFactory(private val context: Context) {
 
     /**
      * True when the format is only a guess (no file extension): IPTV panels, tokenised CDN
-     * paths, `?format=` hints, unknown links. Those are content-sniffed before Exo starts so
-     * the first attempt is the right one (faster start, no wrong-parser flash).
+     * paths, `?format=` hints, unknown links. Those are content-sniffed before media preparation
+     * so the first attempt uses the right parser.
      */
     fun needsProbe(url: String): Boolean =
         lockedFormat(url) == null &&
@@ -300,7 +249,7 @@ class OrizonPlayerFactory(private val context: Context) {
     fun requestHeaders(session: StreamSession): Map<String, String> = buildHeaders(session)
 
     /**
-     * Sniffs the real format off the main thread (<=4s), then calls [onResult] on the main
+     * Sniffs the real format off the main thread (<=2.5s), then calls [onResult] on the main
      * thread. Falls back to [classify] when the host does not answer.
      */
     fun detectFormatAsync(session: StreamSession, onResult: (Format) -> Unit) {
@@ -581,7 +530,6 @@ class OrizonPlayerFactory(private val context: Context) {
         private const val BACK_BUFFER_MS = 0
         private const val LIVE_MIN_BUFFER_MS = 20_000
         private const val MAX_STARTUP_BUFFER_MS = 2_500
-        private const val MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY = 50
         // Sit inside the live window — not on the tip. Chasing the edge causes
         // constant rebuffer / speed correction (play-pause-play).
         private const val LIVE_TARGET_OFFSET_MS = 35_000L
@@ -590,8 +538,6 @@ class OrizonPlayerFactory(private val context: Context) {
         private const val LIVE_PLAYBACK_SPEED = 1f
         private const val LOAD_ERROR_RETRY_COUNT = 8
         private const val VIDEO_JOIN_MS = 15_000L
-        private const val LATE_FRAME_GRACE_US = 2_500_000L
-
         /** One program, non-IDR frames allowed — typical of raw HTTP MPEG-TS. */
         private fun liveTsExtractors(): DefaultExtractorsFactory {
             return DefaultExtractorsFactory()

@@ -92,7 +92,7 @@ class AppHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (rightSlot != null) rightSlot!,
+                ?rightSlot,
                 if (onSettings != null)
                   _IconBtn(
                     onTap: onSettings!,

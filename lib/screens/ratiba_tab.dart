@@ -145,7 +145,9 @@ class _RatibaTabState extends State<RatibaTab> {
   }
 
   void _scrollToActiveDay(List<DateTime> days) {
-    if (_didAutoPick || _activeDay == null || !_dayScrollCtrl.hasClients) return;
+    if (_didAutoPick || _activeDay == null || !_dayScrollCtrl.hasClients) {
+      return;
+    }
     final idx = days.indexWhere((d) => _sameDay(d, _activeDay!));
     if (idx <= 0) {
       _didAutoPick = true;
@@ -281,7 +283,7 @@ class _RatibaTabState extends State<RatibaTab> {
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   itemCount: days.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 9),
+                  separatorBuilder: (_, _) => const SizedBox(width: 9),
                   itemBuilder: (_, i) => _dayChip(days[i], t),
                 ),
               ),

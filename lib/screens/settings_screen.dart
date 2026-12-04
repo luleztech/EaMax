@@ -81,7 +81,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _sectionTitle(t, Ionicons.flash_outline, 'ACTIONS'),
                 _group(t, [
                   _row(t, Ionicons.share_social_outline, 'Share App', 'Invite Friends', onTap: () {
-                    Share.share('Tazama TV moja kwa moja na EaMax!', subject: 'EaMax');
+                    SharePlus.instance.share(
+                      ShareParams(
+                        text: 'Tazama TV moja kwa moja na EaMax!',
+                        subject: 'EaMax',
+                      ),
+                    );
                   }),
                   _row(t, Ionicons.heart_outline, 'Kuhusu EaMax', 'Soma', onTap: () => _openAbout(context)),
                 ]),
@@ -99,8 +104,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Navigator.of(context).push<void>(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 380),
-        pageBuilder: (_, animation, __) => const _AboutEaMaxScreen(),
-        transitionsBuilder: (_, anim, __, child) {
+        pageBuilder: (_, animation, _) => const _AboutEaMaxScreen(),
+        transitionsBuilder: (_, anim, _, child) {
           final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
           return FadeTransition(
             opacity: curved,
