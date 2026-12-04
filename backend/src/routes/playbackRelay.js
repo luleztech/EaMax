@@ -23,6 +23,10 @@ router.get('/relay', playbackLimiter, (req, res, next) => {
 
 // Relative DASH SegmentTemplate ($Time$ / $Number$) — MPD BaseURL points here.
 // Filenames are a single path segment (no slash), e.g. AzamSport1-1-…-init.mp4
+router.get('/dash/:token/s/:session/:file', playbackLimiter, (req, res, next) => {
+  req.params[0] = req.params.file;
+  handleDashSegment(req, res).catch(next);
+});
 router.get('/dash/:token/:file', playbackLimiter, (req, res, next) => {
   req.params[0] = req.params.file;
   handleDashSegment(req, res).catch(next);

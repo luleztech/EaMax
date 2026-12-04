@@ -62,20 +62,43 @@ function clientIp(req) {
 }
 
 function playbackTokenFromRequest(req) {
-  if (String(req.method || '').toUpperCase() !== 'GET') return null;
+  const method = String(req.method || '').toUpperCase();
   const rawPath = String(req.originalUrl || req.url || '').split('?')[0];
-  if (rawPath.toLowerCase() === '/api/playback/relay') {
+  const path = rawPath.toLowerCase();
+  const licensePost = method === 'POST' && path === '/api/playback/relay/license';
+  if (method !== 'GET' && !licensePost) return null;
+  const hostedPlayer = method === 'GET' && (
+    path === '/api/playback/embed/player.php' ||
+    path === '/api/playback/embed/player'
+  );
+  if (path === '/api/playback/relay' || licensePost || hostedPlayer) {
     const token = req.query?.e;
-    return typeof token === 'string' && token ? { token } : null;
+    return typeof token === 'string' && token
+      ? { token, sessionToken: req.query?.sid }
+      : null;
+  }
+  const sessionMatch = rawPath.match(/^\/api\/playback\/dash\/([^/]+)\/s\/([^/]+)\/[^/]+$/i);
+  if (sessionMatch) {
+    return {
+      token: sessionMatch[1],
+      sessionToken: sessionMatch[2],
+    };
   }
   const match = rawPath.match(/^\/api\/playback\/dash\/([^/]+)\/[^/]+$/i);
-  if (match) return { token: match[1] };
+  if (match) return { token: match[1], sessionToken: req.query?.sid };
   const playerMatch = rawPath.match(/^\/api\/channels\/(\d+)\/play\.(?:m3u8|mpd|mp4)$/i);
   const sessionToken = req.query?.sid;
   if (playerMatch && typeof sessionToken === 'string' && sessionToken) {
     return {
       token: sessionToken,
       sessionChannelId: playerMatch[1],
+    };
+  }
+  const segmentMatch = rawPath.match(/^\/api\/channels\/(\d+)\/[^/]+\.(?:mp4|m4s|m4a|m4v|cmfv|cmfa|aac|ts)$/i);
+  if (segmentMatch && typeof sessionToken === 'string' && sessionToken) {
+    return {
+      token: sessionToken,
+      sessionChannelId: segmentMatch[1],
     };
   }
   return null;
@@ -87,13 +110,25 @@ function playbackRateLimitKey(req) {
     try {
       const { openPlaybackSession, openRelay } =
         require('../services/embedPlaybackService');
-      const payload = requestToken.sessionChannelId == null
-        ? openRelay(requestToken.token)
-        : openPlaybackSession(requestToken.token);
-      const matchesChannel = requestToken.sessionChannelId == null ||
-        String(payload?.channelId) === requestToken.sessionChannelId;
-      if (payload && matchesChannel) {
+      const isPlayerUrl = requestToken.sessionChannelId != null;
+      const payload = isPlayerUrl
+        ? openPlaybackSession(requestToken.token)
+        : openRelay(requestToken.token);
+      const matchesChannel = isPlayerUrl
+        ? String(payload?.channelId) === requestToken.sessionChannelId
+        : false;
+      if (payload && isPlayerUrl && matchesChannel) {
         const digest = crypto.createHash('sha256').update(requestToken.token).digest('hex');
+        return `playback:token:${digest}`;
+      }
+      if (payload && !isPlayerUrl) {
+        const session = typeof requestToken.sessionToken === 'string'
+          ? openPlaybackSession(requestToken.sessionToken)
+          : null;
+        const matchesChannel = session && payload.channelId != null &&
+          Number(session.channelId) === Number(payload.channelId);
+        const keyToken = matchesChannel ? requestToken.sessionToken : requestToken.token;
+        const digest = crypto.createHash('sha256').update(keyToken).digest('hex');
         return `playback:token:${digest}`;
       }
     } catch (_) {

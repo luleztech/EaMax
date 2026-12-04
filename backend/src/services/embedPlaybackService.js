@@ -27,6 +27,7 @@ const EMBED_PACKAGE_FALLBACKS = String(
   .map((s) => s.trim())
   .filter((s) => s && !/^com\.eamax(\.|$)/i.test(s));
 const RELAY_TTL_MS = 4 * 60 * 60 * 1000;
+const PLAYBACK_SESSION_PLACEHOLDER = '__EAMAX_PLAYBACK_SESSION__';
 const HTML_MAX_BYTES = 512 * 1024;
 const PLAYLIST_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -980,7 +981,7 @@ function mpdDirectoryUrl(mpdUrl) {
 
 /**
  * BaseURL Exo resolves relative $Time$ / $Number$ segments against.
- * Path form: /api/playback/dash/<token>/AzamSport1-…-init.mp4
+ * Path form: /api/playback/dash/<token>/s/<session>/AzamSport1-…-init.mp4
  * (query-token relays cannot append relative paths).
  */
 function dashBaseRelayUrl(apiBase, mpdUrl, ctx) {
@@ -990,13 +991,19 @@ function dashBaseRelayUrl(apiBase, mpdUrl, ctx) {
   const token = sealRelay({
     u: dir,
     exp: Date.now() + RELAY_TTL_MS,
+    ...(Number.isInteger(Number(ctx.channelId)) && Number(ctx.channelId) > 0
+      ? { channelId: Number(ctx.channelId) }
+      : {}),
     r: ctx.referer || '',
     o: ctx.origin || '',
     a: ctx.authorization || '',
     n: ctx.nvAuthorizations || '',
     kind: 'dashbase',
   });
-  return `${httpsBase}/api/playback/dash/${encodeURIComponent(token)}/`;
+  const sessionPath = ctx.playbackSid
+    ? `/s/${encodeURIComponent(ctx.playbackSid)}`
+    : '';
+  return `${httpsBase}/api/playback/dash/${encodeURIComponent(token)}${sessionPath}/`;
 }
 
 /** Rewrite DASH MPD so BaseURL / segment refs go through our IP-matched relay. */
@@ -1276,9 +1283,11 @@ function forceEmbedWebViewEngine(target) {
  */
 function watchPageUrl(baseUrl, resolved) {
   const httpsBase = String(baseUrl || '').replace(/^http:\/\//i, 'https://').replace(/\/$/, '');
+  const channelId = Number(resolved.channelId);
   const token = sealRelay({
     u: resolved.streamUrl,
     exp: Date.now() + RELAY_TTL_MS,
+    ...(Number.isInteger(channelId) && channelId > 0 ? { channelId } : {}),
     r: resolved.referer || '',
     o: resolved.origin || '',
     a: resolved.authorization || '',
@@ -1288,7 +1297,9 @@ function watchPageUrl(baseUrl, resolved) {
     drm: resolved.drmType || 'NONE',
     kind: 'watch',
   });
-  return `${httpsBase}/api/playback/embed/player.php?e=${encodeURIComponent(token)}`;
+  const params = new URLSearchParams({ e: token });
+  if (resolved.playbackSid) params.set('sid', resolved.playbackSid);
+  return `${httpsBase}/api/playback/embed/player.php?${params}`;
 }
 
 /** Hosted WebView player only when Exo cannot take a direct proxied media URL. */
@@ -1581,9 +1592,14 @@ async function rewritePlayerUrl({ channelId, rawUrl, baseUrl, priority = null })
   // Phones only ever get play.* or hosted player — never raw third-party URLs.
   const resolved = await resolveEmbedPlayback(raw);
   if (resolved?.streamUrl) {
+    const playbackSid = sealPlaybackSession(id);
     if (needsHostedWebPlayer(resolved)) {
       return {
-        url: watchPageUrl(baseUrl, resolved),
+        url: watchPageUrl(baseUrl, {
+          ...resolved,
+          channelId: id,
+          playbackSid,
+        }),
         resolved,
         forceWebView: true,
         attachWashaHeaders: true,
@@ -1591,7 +1607,7 @@ async function rewritePlayerUrl({ channelId, rawUrl, baseUrl, priority = null })
       };
     }
     const ext = playExtension(resolved);
-    const params = new URLSearchParams({ sid: sealPlaybackSession(id) });
+    const params = new URLSearchParams({ sid: playbackSid });
     if (priority != null && Number.isFinite(Number(priority))) params.set('p', String(Number(priority)));
     if (resolved.clearKeyRaw) params.set('ck', '1');
     const query = params.toString();
@@ -1936,25 +1952,35 @@ function relayTargetUrl(baseUrl, targetUrl, ctx) {
   const token = sealRelay({
     u: targetUrl,
     exp: Date.now() + RELAY_TTL_MS,
+    ...(Number.isInteger(Number(ctx.channelId)) && Number(ctx.channelId) > 0
+      ? { channelId: Number(ctx.channelId) }
+      : {}),
     r: ctx.referer || '',
     o: ctx.origin || '',
     a: ctx.authorization || '',
     n: ctx.nvAuthorizations || '',
   });
-  return `${baseUrl}/api/playback/relay?e=${encodeURIComponent(token)}`;
+  const params = new URLSearchParams({ e: token });
+  if (ctx.playbackSid) params.set('sid', ctx.playbackSid);
+  return `${baseUrl}/api/playback/relay?${params}`;
 }
 
 /** PDF piece 4: WebView cannot send nv-authorizations cross-origin — relay adds it. */
-function licenseRelayUrl(baseUrl, licenseUrl, nvAuthorizations) {
+function licenseRelayUrl(baseUrl, licenseUrl, nvAuthorizations, ctx = {}) {
   if (!licenseUrl || !isPublicHttpUrl(licenseUrl)) return '';
   const httpsBase = String(baseUrl || '').replace(/^http:\/\//i, 'https://').replace(/\/$/, '');
   const token = sealRelay({
     u: licenseUrl,
     exp: Date.now() + RELAY_TTL_MS,
     n: nvAuthorizations || '',
+    ...(Number.isInteger(Number(ctx.channelId)) && Number(ctx.channelId) > 0
+      ? { channelId: Number(ctx.channelId) }
+      : {}),
     kind: 'license',
   });
-  return `${httpsBase}/api/playback/relay/license?e=${encodeURIComponent(token)}`;
+  const params = new URLSearchParams({ e: token });
+  if (ctx.playbackSid) params.set('sid', ctx.playbackSid);
+  return `${httpsBase}/api/playback/relay/license?${params}`;
 }
 
 function rewritePlaylist(text, playlistUrl, baseUrl, ctx) {
@@ -2112,7 +2138,7 @@ const mpdBodies = new Map();
 const mpdBodyJobs = new Map();
 
 async function buildProxiedMpdBody(resolved, baseUrl) {
-  const key = `${baseUrl}|${resolved.streamUrl}|${resolved.clearKeyRaw || ''}`;
+  const key = `${baseUrl}|${resolved.channelId || ''}|${resolved.streamUrl}|${resolved.clearKeyRaw || ''}`;
   const hit = mpdBodies.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.body;
   const pending = mpdBodyJobs.get(key);
@@ -2154,16 +2180,21 @@ async function buildProxiedMpdBodyUncached(resolved, baseUrl) {
   return rewriteMpdXml(text, finalUrl || resolved.streamUrl, baseUrl, resolved);
 }
 
-function sendMpdBody(res, body) {
+function materializePlaybackSession(body, playbackSid) {
+  const session = encodeURIComponent(playbackSid || PLAYBACK_SESSION_PLACEHOLDER);
+  return String(body).split(PLAYBACK_SESSION_PLACEHOLDER).join(session);
+}
+
+function sendMpdBody(res, body, playbackSid) {
   res.setHeader('Content-Type', 'application/dash+xml');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  return res.status(200).send(body);
+  return res.status(200).send(materializePlaybackSession(body, playbackSid));
 }
 
 async function sendProxiedMpd(res, resolved, baseUrl) {
   const body = await buildProxiedMpdBody(resolved, baseUrl);
-  return sendMpdBody(res, body);
+  return sendMpdBody(res, body, resolved.playbackSid);
 }
 
 async function channelNameFor(channelId) {
@@ -2200,10 +2231,15 @@ async function proxyMpdWithFailover(res, { channelId, source, resolved, baseUrl,
   try {
     const fresh = await resolveEmbedPlayback(source);
     if (fresh?.streamUrl && fresh.streamUrl !== resolved.streamUrl) {
-      const body = await buildProxiedMpdBody(fresh, baseUrl);
+      const playbackResolved = {
+        ...fresh,
+        channelId,
+        playbackSid: resolved.playbackSid || PLAYBACK_SESSION_PLACEHOLDER,
+      };
+      const body = await buildProxiedMpdBody(playbackResolved, baseUrl);
       console.info(`[embed] ♻️ mpd recovered via fresh resolve ch=${channelId}`);
       if (fresh.clearKeyRaw) persistChannelClearKey(channelId, fresh).catch(() => {});
-      return sendMpdBody(res, body);
+      return sendMpdBody(res, body, playbackResolved.playbackSid);
     }
     trace.push(`fresh:${fresh?.streamUrl ? 'same-url' : 'unresolved'}`);
   } catch (err) {
@@ -2227,9 +2263,14 @@ async function proxyMpdWithFailover(res, { channelId, source, resolved, baseUrl,
       if (nur?.streamUrl) {
         persistChannelClearKey(channelId, nur).catch(() => {});
         try {
-          const body = await buildProxiedMpdBody(nur, baseUrl);
+          const playbackResolved = {
+            ...nur,
+            channelId,
+            playbackSid: resolved.playbackSid || PLAYBACK_SESSION_PLACEHOLDER,
+          };
+          const body = await buildProxiedMpdBody(playbackResolved, baseUrl);
           console.info(`[embed] 🔑 mpd recovered via nur ClearKey AzamSport${sport} ch=${channelId}`);
-          return sendMpdBody(res, body);
+          return sendMpdBody(res, body, playbackResolved.playbackSid);
         } catch (err) {
           trace.push(`nur:${err.message || err} [${err.detail || ''}]`);
           console.warn(`[embed] nur proxy failed ch=${channelId}: ${err.message || err}`);
@@ -2266,6 +2307,16 @@ async function handleChannelPlay(req, res) {
   if (!Number.isFinite(channelId) || channelId <= 0 || !['m3u8', 'mpd', 'mp4'].includes(ext)) {
     return res.status(404).json({ error: 'Not found' });
   }
+  const requestedSession = typeof req.query.sid === 'string' ? req.query.sid : '';
+  const sessionPayload = openPlaybackSession(requestedSession);
+  const playbackSid = sessionPayload?.channelId === channelId
+    ? requestedSession
+    : sealPlaybackSession(channelId);
+  const playbackContext = (resolved) => ({
+    ...resolved,
+    channelId,
+    playbackSid,
+  });
   const hasPriority = req.query.p != null && String(req.query.p).trim() !== '';
   const priority = hasPriority ? Number(req.query.p) : null;
   if (hasPriority && !Number.isFinite(priority)) {
@@ -2289,7 +2340,7 @@ async function handleChannelPlay(req, res) {
           const sent = await proxyMpdWithFailover(res, {
             channelId,
             source,
-            resolved: resolvedOnDevice,
+            resolved: playbackContext(resolvedOnDevice),
             baseUrl: base,
           });
           if (sent) return sent;
@@ -2297,7 +2348,7 @@ async function handleChannelPlay(req, res) {
           console.warn('[embed] on-device mpd proxy failed, falling back to webplayer:', err.message || err);
         }
       }
-      return res.redirect(302, watchPageUrl(base, resolvedOnDevice));
+      return res.redirect(302, watchPageUrl(base, playbackContext(resolvedOnDevice)));
     }
     return res.redirect(302, source);
   }
@@ -2307,7 +2358,7 @@ async function handleChannelPlay(req, res) {
   }
   if ((resolved.kind === 'hls' || ext === 'm3u8') && ext === 'm3u8') {
     try {
-      return await sendProxiedPlaylist(res, resolved, base);
+      return await sendProxiedPlaylist(res, playbackContext(resolved), base);
     } catch (err) {
       console.warn('[embed] playlist proxy failed:', err.message || err);
       return res.status(502).json({ error: 'playlist_proxy_failed' });
@@ -2319,13 +2370,13 @@ async function handleChannelPlay(req, res) {
       const sent = await proxyMpdWithFailover(res, {
         channelId,
         source,
-        resolved,
+        resolved: playbackContext(resolved),
         baseUrl: base,
         trace,
       });
       if (sent) return sent;
       if (needsHostedWebPlayer(resolved)) {
-        return res.redirect(302, watchPageUrl(base, resolved));
+        return res.redirect(302, watchPageUrl(base, playbackContext(resolved)));
       }
       return res.status(502).json({ error: 'mpd_proxy_failed', trace });
     } catch (err) {
@@ -2334,10 +2385,10 @@ async function handleChannelPlay(req, res) {
     }
   }
   if (ext === 'mp4' && resolved.kind === 'progressive') {
-    return res.redirect(302, relayTargetUrl(base, resolved.streamUrl, resolved));
+    return res.redirect(302, relayTargetUrl(base, resolved.streamUrl, playbackContext(resolved)));
   }
   try {
-    return await sendProxiedMpd(res, resolved, base);
+    return await sendProxiedMpd(res, playbackContext(resolved), base);
   } catch (err) {
     console.warn('[embed] media proxy failed:', err.message || err);
     return res.status(502).json({ error: 'media_proxy_failed' });
@@ -2502,11 +2553,18 @@ async function handleRelay(req, res) {
     payload = null;
   }
   if (!payload) return res.status(403).json({ error: 'Invalid playback token' });
+  const requestedSession = typeof req.query.sid === 'string' ? req.query.sid : '';
+  const sessionPayload = openPlaybackSession(requestedSession);
+  const playbackSid = sessionPayload?.channelId === Number(payload.channelId)
+    ? requestedSession
+    : '';
   const ctx = {
     referer: payload.r || '',
     origin: payload.o || '',
     authorization: payload.a || '',
     nvAuthorizations: payload.n || '',
+    channelId: payload.channelId,
+    playbackSid,
   };
   return pipeUpstreamMedia(req, res, payload.u, ctx);
 }
@@ -2540,11 +2598,20 @@ async function handleDashSegment(req, res) {
   if (!isPublicHttpUrl(target)) {
     return res.status(403).json({ error: 'Blocked segment url' });
   }
+  const requestedSession = typeof req.params.session === 'string'
+    ? req.params.session
+    : (typeof req.query.sid === 'string' ? req.query.sid : '');
+  const sessionPayload = openPlaybackSession(requestedSession);
+  const playbackSid = sessionPayload?.channelId === Number(payload.channelId)
+    ? requestedSession
+    : '';
   const ctx = {
     referer: payload.r || '',
     origin: payload.o || '',
     authorization: payload.a || '',
     nvAuthorizations: payload.n || '',
+    channelId: payload.channelId,
+    playbackSid,
   };
   return pipeUpstreamMedia(req, res, target, ctx);
 }
@@ -2563,17 +2630,24 @@ async function handleWatchPage(req, res) {
       '<!DOCTYPE html><html><body style="margin:0;background:#000;color:#fff;font:14px system-ui;display:flex;align-items:center;justify-content:center;height:100vh">Stream unavailable</body></html>',
     );
   }
+  const requestedSession = typeof req.query.sid === 'string' ? req.query.sid : '';
+  const sessionPayload = openPlaybackSession(requestedSession);
+  const playbackSid = sessionPayload?.channelId === Number(payload.channelId)
+    ? requestedSession
+    : '';
   const base = publicBaseUrl(req);
   const ctx = {
     referer: payload.r || '',
     origin: payload.o || '',
     authorization: payload.a || '',
     nvAuthorizations: payload.n || '',
+    channelId: payload.channelId,
+    playbackSid,
   };
   // Manifest goes through relay so CDN tokens match this server's IP.
   const manifestUrl = relayTargetUrl(base, payload.u, ctx);
   const licenseUrl = payload.license
-    ? licenseRelayUrl(base, payload.license, payload.n || '')
+    ? licenseRelayUrl(base, payload.license, payload.n || '', ctx)
     : '';
   const html = buildWatchPlayerHtml({
     manifestUrl,
@@ -2834,6 +2908,7 @@ module.exports = {
     withTokenPlaybackHeaders,
     playerUrlFor,
     openPlaybackSession,
+    materializePlaybackSession,
   },
   publicBaseUrl,
   isDirectMediaUrl,

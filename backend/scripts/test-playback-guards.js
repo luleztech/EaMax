@@ -63,9 +63,36 @@ test('token CDN headers keep the signed URL path and preserve explicit overrides
 });
 
 test('signed media requests use per-token playback limits, not shared-IP buckets', () => {
+  const playerUrl = new URL(svc.__test.playerUrlFor(
+    'https://api.example',
+    48,
+    { kind: 'dash', streamUrl: 'https://cdn.example/live.mpd' },
+  ));
+  const sessionToken = playerUrl.searchParams.get('sid');
+  const sessionKey = playbackRateLimitKey({
+    method: 'GET',
+    originalUrl: `${playerUrl.pathname}${playerUrl.search}`,
+    query: { sid: sessionToken },
+    headers: { 'x-forwarded-for': '203.0.113.8' },
+    ip: '127.0.0.1',
+  });
+  const secondSessionToken = new URL(svc.__test.playerUrlFor(
+    'https://api.example',
+    48,
+    { kind: 'dash', streamUrl: 'https://cdn.example/live.mpd' },
+  )).searchParams.get('sid');
+  const secondSessionKey = playbackRateLimitKey({
+    method: 'GET',
+    originalUrl: `/api/channels/48/play.mpd?sid=${encodeURIComponent(secondSessionToken)}`,
+    query: { sid: secondSessionToken },
+    headers: { 'x-forwarded-for': '203.0.113.8' },
+    ip: '127.0.0.1',
+  });
+  assert.notStrictEqual(sessionKey, secondSessionKey);
   const token = svc.sealRelay({
     u: 'https://cdn.example/segment.m4s',
     exp: Date.now() + 60_000,
+    channelId: 48,
   });
   const headers = { 'x-forwarded-for': '203.0.113.8' };
   const relayRequest = {
@@ -78,6 +105,67 @@ test('signed media requests use per-token playback limits, not shared-IP buckets
   const tokenKey = playbackRateLimitKey(relayRequest);
   assert.match(tokenKey, /^playback:token:[a-f0-9]{64}$/);
   assert.ok(!tokenKey.includes(token), 'rate-limit key must not retain the signed URL');
+  assert.notStrictEqual(tokenKey, sessionKey);
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'GET',
+      originalUrl: `/api/playback/relay?e=${encodeURIComponent(token)}&sid=${encodeURIComponent(sessionToken)}`,
+      query: { e: token, sid: sessionToken },
+      headers,
+      ip: '127.0.0.1',
+    }),
+    sessionKey,
+  );
+  const otherChannelToken = svc.sealRelay({
+    u: 'https://cdn.example/other-segment.m4s',
+    exp: Date.now() + 60_000,
+    channelId: 49,
+  });
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'GET',
+      originalUrl: `/api/playback/relay?e=${encodeURIComponent(otherChannelToken)}&sid=${encodeURIComponent(sessionToken)}`,
+      query: { e: otherChannelToken, sid: sessionToken },
+      headers,
+      ip: '127.0.0.1',
+    }),
+    `playback:token:${require('crypto').createHash('sha256').update(otherChannelToken).digest('hex')}`,
+  );
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'GET',
+      originalUrl: `/api/playback/dash/${token}/s/${sessionToken}/segment.m4s`,
+      headers,
+      ip: '127.0.0.1',
+    }),
+    sessionKey,
+  );
+  const watchUrl = new URL(svc.watchPageUrl('https://api.example', {
+    streamUrl: 'https://cdn.example/live.mpd',
+    channelId: 48,
+    playbackSid: sessionToken,
+  }));
+  assert.strictEqual(watchUrl.searchParams.get('sid'), sessionToken);
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'GET',
+      originalUrl: `${watchUrl.pathname}${watchUrl.search}`,
+      query: Object.fromEntries(watchUrl.searchParams.entries()),
+      headers,
+      ip: '127.0.0.1',
+    }),
+    sessionKey,
+  );
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'GET',
+      originalUrl: `/api/playback/relay?e=${encodeURIComponent(token)}`,
+      query: { e: token },
+      headers,
+      ip: '127.0.0.1',
+    }),
+    tokenKey,
+  );
   assert.strictEqual(
     playbackRateLimitKey({
       method: 'GET',
@@ -98,22 +186,8 @@ test('signed media requests use per-token playback limits, not shared-IP buckets
     'playback:203.0.113.8',
   );
 
-  const playerUrl = new URL(svc.__test.playerUrlFor(
-    'https://api.example',
-    48,
-    { kind: 'dash', streamUrl: 'https://cdn.example/live.mpd' },
-  ));
-  const sessionToken = playerUrl.searchParams.get('sid');
   assert.strictEqual(svc.__test.openPlaybackSession(sessionToken).channelId, 48);
-  const sessionKey = playbackRateLimitKey({
-    method: 'GET',
-    originalUrl: `${playerUrl.pathname}${playerUrl.search}`,
-    query: { sid: sessionToken },
-    headers,
-    ip: '127.0.0.1',
-  });
   assert.match(sessionKey, /^playback:token:[a-f0-9]{64}$/);
-  assert.notStrictEqual(sessionKey, tokenKey);
   assert.strictEqual(
     playbackRateLimitKey({
       method: 'GET',
@@ -124,6 +198,48 @@ test('signed media requests use per-token playback limits, not shared-IP buckets
     }),
     'playback:203.0.113.8',
   );
+
+  const licenseToken = svc.sealRelay({
+    u: 'https://cdn.example/license',
+    exp: Date.now() + 60_000,
+    channelId: 48,
+    kind: 'license',
+  });
+  assert.strictEqual(
+    playbackRateLimitKey({
+      method: 'POST',
+      originalUrl: `/api/playback/relay/license?e=${encodeURIComponent(licenseToken)}&sid=${encodeURIComponent(sessionToken)}`,
+      query: { e: licenseToken, sid: sessionToken },
+      headers,
+      ip: '127.0.0.1',
+    }),
+    sessionKey,
+  );
+});
+
+test('rewritten DASH and absolute segment URLs retain the signed playback session', () => {
+  const playerUrl = new URL(svc.__test.playerUrlFor(
+    'https://api.example',
+    48,
+    { kind: 'dash', streamUrl: 'https://cdn.example/live.mpd' },
+  ));
+  const sessionToken = playerUrl.searchParams.get('sid');
+  const mpd = svc.rewriteMpdXml(
+    '<MPD><Period><SegmentURL media="https://cdn.example/live/chunk.m4s"/></Period></MPD>',
+    'https://cdn.example/live/manifest.mpd',
+    'https://api.example',
+    { channelId: 48, playbackSid: '__EAMAX_PLAYBACK_SESSION__' },
+  );
+  const dashBase = mpd.match(/<BaseURL>([^<]+)<\/BaseURL>/)[1];
+  assert.ok(dashBase.includes('/s/__EAMAX_PLAYBACK_SESSION__/'));
+  const dashToken = dashBase.match(/\/api\/playback\/dash\/([^/]+)\//)[1];
+  assert.strictEqual(svc.openRelay(dashToken).channelId, 48);
+  const materialized = svc.__test.materializePlaybackSession(mpd, sessionToken);
+  assert.ok(materialized.includes(`/s/${sessionToken}/`));
+  assert.ok(!materialized.includes('__EAMAX_PLAYBACK_SESSION__'));
+  const segmentUrl = new URL(mpd.match(/media="([^"]+)"/)[1]);
+  assert.strictEqual(segmentUrl.searchParams.get('sid'), '__EAMAX_PLAYBACK_SESSION__');
+  assert.strictEqual(svc.openRelay(segmentUrl.searchParams.get('e')).channelId, 48);
 });
 
 test('bare-host memory: remembered after markBare, unknown host is not', () => {
