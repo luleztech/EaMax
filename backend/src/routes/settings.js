@@ -2,6 +2,7 @@ const express = require('express');
 const { z } = require('zod');
 const { query } = require('../db');
 const { notifyConfigUpdated } = require('../services/realtimeServer');
+const { getWelcomeOfferConfig } = require('../services/welcomeOfferService');
 
 const router = express.Router();
 
@@ -139,6 +140,17 @@ router.get('/section-labels', async (req, res, next) => {
       movies: { ...defaults.movies, ...(parsed.movies || {}) },
     };
     return res.json(merged);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Public: get welcome offer public settings (for first-open celebration)
+router.get('/welcome-offer', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store, max-age=0');
+    const config = await getWelcomeOfferConfig();
+    return res.json(config);
   } catch (err) {
     return next(err);
   }

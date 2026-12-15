@@ -1,5 +1,9 @@
 const express = require('express');
 const { query } = require('../db');
+const {
+  getLiveFootballFixtures,
+  mergeScheduleWithLiveFixtures,
+} = require('../services/liveFootballService');
 
 const router = express.Router();
 
@@ -69,8 +73,7 @@ const scheduleSelect = `
     LEFT JOIN channels c ON c.id = s.channel_id
 `;
 
-// Public: active schedule items for the Ratiba tab
-router.get('/', async (req, res, next) => {
+const loadManualScheduleItems = async () => {
   try {
     const result = await query(
       `${scheduleSelect}
@@ -80,7 +83,7 @@ router.get('/', async (req, res, next) => {
     );
 
     if (result.rows.length > 0) {
-      return res.json(result.rows.map(serializeSchedule));
+      return result.rows.map(serializeSchedule);
     }
 
     const legacy = await query(
@@ -90,22 +93,64 @@ router.get('/', async (req, res, next) => {
         ORDER BY match_time ASC NULLS LAST, id DESC
         LIMIT 100`,
     );
-    return res.json(legacy.rows.map((row, i) => serializeLegacyMatch(row, i)));
+    return legacy.rows.map((row, i) => serializeLegacyMatch(row, i));
   } catch (err) {
     if (err && (err.code === '42P01' || /schedule_items|image_url|channel_id/i.test(String(err.message || '')))) {
-      try {
-        const legacy = await query(
-          `SELECT id, league, team1, team2, match_time, is_active
-             FROM upcoming_matches
-            WHERE is_active = TRUE
-            ORDER BY match_time ASC NULLS LAST, id DESC
-            LIMIT 100`,
-        );
-        return res.json(legacy.rows.map((row, i) => serializeLegacyMatch(row, i)));
-      } catch (legacyErr) {
-        return next(legacyErr);
-      }
+      const legacy = await query(
+        `SELECT id, league, team1, team2, match_time, is_active
+           FROM upcoming_matches
+          WHERE is_active = TRUE
+          ORDER BY match_time ASC NULLS LAST, id DESC
+          LIMIT 100`,
+      );
+      return legacy.rows.map((row, i) => serializeLegacyMatch(row, i));
     }
+    throw err;
+  }
+};
+
+// Public: active schedule items + live & upcoming multi-day football fixtures for the Ratiba tab
+router.get('/', async (req, res, next) => {
+  try {
+    const includeLive = String(req.query?.includeLive ?? 'true').toLowerCase() !== 'false';
+    const [manualItems, liveBundle] = await Promise.all([
+      loadManualScheduleItems(),
+      includeLive
+        ? getLiveFootballFixtures().catch(() => ({ items: [], fetchedAt: 0, hasLive: false }))
+        : Promise.resolve({ items: [], fetchedAt: 0, hasLive: false }),
+    ]);
+
+    const merged = includeLive
+      ? mergeScheduleWithLiveFixtures(manualItems, liveBundle.items)
+      : manualItems;
+
+    return res.json(merged);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Public: lightweight live scoreboard & multi-day fixture snapshot (for auto-refresh in Ratiba)
+router.get('/live', async (req, res, next) => {
+  try {
+    const force = String(req.query?.refresh || '').toLowerCase() === 'true';
+    const [manualItems, liveBundle] = await Promise.all([
+      loadManualScheduleItems(),
+      getLiveFootballFixtures({ forceRefresh: force }).catch(() => ({
+        items: [],
+        fetchedAt: 0,
+        hasLive: false,
+      })),
+    ]);
+    const items = mergeScheduleWithLiveFixtures(manualItems, liveBundle.items);
+    const liveCount = items.filter((m) => m.live === true || m.matchStatus === 'live').length;
+
+    return res.json({
+      liveCount,
+      updatedAt: liveBundle.fetchedAt ? new Date(liveBundle.fetchedAt).toISOString() : new Date().toISOString(),
+      items,
+    });
+  } catch (err) {
     return next(err);
   }
 });

@@ -9,6 +9,7 @@ import SettingsSection from './sections/SettingsSection';
 import PromotionSection from './sections/PromotionSection';
 import SubscriptionPlansSection from './sections/SubscriptionPlansSection';
 import ControlCenterSection from './sections/ControlCenterSection';
+import WelcomeOfferSection from './sections/WelcomeOfferSection';
 import NotificationsPanel from './NotificationsPanel';
 import AppShell from './ui/AppShell';
 
@@ -20,6 +21,7 @@ const TABS = [
 ];
 
 const MORE = [
+  { id: 'welcome', label: 'Ofa ya Karibu', icon: 'party-popper' },
   { id: 'home', label: 'Home content', icon: 'home-edit-outline' },
   { id: 'control', label: 'Control', icon: 'tune-variant' },
   { id: 'promotions', label: 'Promotions', icon: 'bullhorn-outline' },
@@ -33,6 +35,7 @@ const META = {
   users: ['Users', 'Search, access and reminders'],
   channels: ['Channels', 'Hold and drag to reorder'],
   stats: ['Stats', 'Playback and audience'],
+  welcome: ['Ofa ya Karibu', 'Zawadi ya bure kwa wateja wapya'],
   home: ['Home content', 'Carousels and schedule'],
   control: ['Control', 'Player and emergency switches'],
   promotions: ['Promotions', 'In-app offers'],
@@ -56,6 +59,8 @@ const AdminApp = () => {
         return <ChannelsSection />;
       case 'stats':
         return <AnalyticsSection isActive />;
+      case 'welcome':
+        return <WelcomeOfferSection />;
       case 'home':
         return <DashboardSection refreshTrigger={refreshKey} />;
       case 'control':
@@ -67,7 +72,7 @@ const AdminApp = () => {
       case 'ads':
         return <AdsSection />;
       case 'settings':
-        return <SettingsSection />;
+        return <SettingsSection onNavigate={setActiveTab} />;
       default:
         return (
           <OverviewSection

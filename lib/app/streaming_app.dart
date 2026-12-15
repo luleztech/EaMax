@@ -29,6 +29,7 @@ import '../services/user_premium_cache.dart';
 import '../services/user_id.dart';
 import '../widgets/ad_reward_modal.dart';
 import '../widgets/offline_required_modal.dart';
+import '../widgets/welcome_offer_modal.dart';
 import 'combined_home.dart';
 import 'main_shell.dart';
 import '../screens/loader_screen.dart';
@@ -66,6 +67,10 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
   List<Promotion> _promotionQueue = [];
   int _promotionIndex = 0;
   bool _promotionsLoaded = false;
+  WelcomeOfferGrant? _welcomeOffer;
+  DateTime? _welcomeOfferExpiresAt;
+  bool? _welcomeOfferChecked = false;
+  bool? _isFirstOpenSession = false;
   /// Rewarded-ad sheet (aligned with RN `AdModal.js`).
   bool _adOverlayVisible = false;
   AdRewardPhase _adPhase = AdRewardPhase.prompt;
@@ -81,6 +86,7 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
 
   static const _fcmSyncCooldown = Duration(minutes: 2);
   static const _congratsKey = 'premiumCongratsShown';
+  static const _firstLaunchDoneKey = 'eamax_first_launch_done_v1';
   static const _channelsPremiumOnlyCacheKey = 'channels_premium_only_cached_v1';
   static const _maxAdLoadAttempts = 3;
 
@@ -158,6 +164,7 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
     Map<String, dynamic> userData, {
     required String uid,
     bool protectExistingPremium = false,
+    bool suppressGenericCongrats = false,
   }) async {
     if (!mounted) return;
     final blocked = userData['blocked'] == true;
@@ -196,10 +203,14 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
       expiresAt: expires,
       points: pts,
     ));
-    if (premium) {
+    if (premium && !suppressGenericCongrats && _welcomeOffer == null) {
       final prefs = await SharedPreferences.getInstance();
+      final welcomeExpRaw = prefs.getString('welcome_offer_exp_$uid');
+      final welcomeExp = _welcomeOfferExpiresAt ??
+          (welcomeExpRaw != null ? DateTime.tryParse(welcomeExpRaw) : null);
+      final onWelcomeTrial = welcomeExp != null && DateTime.now().isBefore(welcomeExp);
       final shown = prefs.getString('${_congratsKey}_$uid');
-      if (shown != '1' && mounted) {
+      if (!onWelcomeTrial && shown != '1' && mounted) {
         setState(() => _congratsOpen = true);
         await prefs.setString('${_congratsKey}_$uid', '1');
       }
@@ -370,6 +381,12 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
   /// After Wi‑Fi/mobile data is available: reload admin settings, channels, and user so badges match the server.
   Future<void> _onConnectivityRestored() async {
     await _homeKey.currentState?.reloadRemoteData();
+    if (_isFirstOpenSession == true && _welcomeOfferChecked != true) {
+      final uid = await getLocalUserId();
+      if (uid != null && uid.isNotEmpty) {
+        await _tryClaimWelcomeOffer(uid);
+      }
+    }
     await _refreshUser();
     await _syncFcmIfAllowed();
     await _checkPendingPayment();
@@ -488,10 +505,50 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
     } catch (_) {}
   }
 
+  Future<void> _tryClaimWelcomeOffer(String uid) async {
+    if (_welcomeOfferChecked == true || _isFirstOpenSession != true) return;
+    try {
+      final res = await userApi.claimWelcomeOffer(uid);
+      _welcomeOfferChecked = true;
+      if (res['claimed'] == true && res['offer'] is Map) {
+        final grant = WelcomeOfferGrant.fromJson(
+          Map<String, dynamic>.from(res['offer'] as Map),
+        );
+        final exp = grant.expiresAt ?? DateTime.now().add(Duration(minutes: grant.durationMinutes));
+        _welcomeOfferExpiresAt = exp;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('welcome_offer_exp_$uid', exp.toIso8601String());
+        if (mounted) {
+          setState(() => _welcomeOffer = grant);
+        }
+        if (res['user'] is Map) {
+          await _applyUserPremiumData(
+            Map<String, dynamic>.from(res['user'] as Map),
+            uid: uid,
+            protectExistingPremium: true,
+            suppressGenericCongrats: true,
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('[WelcomeOffer] Claim attempt skipped/deferred: $e');
+    }
+  }
+
   Future<void> _finishBootstrap() async {
+    // Detect genuine first-ever app open before identity creation runs.
+    final prefs = await SharedPreferences.getInstance();
+    final hadLocalUser = (await getLocalUserId()) != null;
+    final hasLaunchedBefore = prefs.getBool(_firstLaunchDoneKey) == true;
+    _isFirstOpenSession = !hadLocalUser && !hasLaunchedBefore;
+    if (!hasLaunchedBefore) {
+      await prefs.setBool(_firstLaunchDoneKey, true);
+    }
+
     // One identity path — avoid parallel register/getOrCreate storms that ANR the UI.
     final uid = await ensureLocalUserId(registerInDatabase: false);
-    unawaited(ensureUserRegisteredOnce(uid));
+    final regFuture = ensureUserRegisteredOnce(uid);
+    unawaited(regFuture);
     await _hydratePremiumFromCache();
     if (mounted) setState(() => _bootstrapReady = true);
 
@@ -499,6 +556,10 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
     unawaited(() async {
       await refreshChannelsPremiumOnlySetting();
       await _prefetchHomeCatalog();
+      if (_isFirstOpenSession == true) {
+        await regFuture.catchError((_) {});
+        await _tryClaimWelcomeOffer(uid);
+      }
       await _refreshUser(protectExistingPremium: true);
       await _loadPromotions();
       await setupFcmLocalNotifications();
@@ -602,6 +663,11 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
     Map<String, dynamic>? userPayload,
   }) async {
     var uid = await ensureLocalUserId();
+    _welcomeOfferExpiresAt = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('welcome_offer_exp_$uid');
+    } catch (_) {}
 
     // If the server upgraded a different external_id (identity split after reinstall /
     // storage loss), adopt the paid account so channels unlock on this device.
@@ -915,13 +981,23 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
               onRetry: _retryConnectionTap,
             ),
           ),
-        if (activePromo != null)
+        if (_welcomeOffer == null && activePromo != null)
           Positioned.fill(
             child: PromotionPopupOverlay(
               key: ValueKey<int>(activePromo.id),
               promotion: activePromo,
               onDismiss: _dismissCurrentPromotion,
               onPaymentSuccess: ({userPayload}) => _onPaymentSuccess(userPayload: userPayload),
+            ),
+          ),
+        if (_welcomeOffer != null)
+          Positioned.fill(
+            child: WelcomeOfferModal(
+              offer: _welcomeOffer!,
+              onDismiss: () {
+                setState(() => _welcomeOffer = null);
+                unawaited(_homeKey.currentState?.reloadRemoteData());
+              },
             ),
           ),
       ],

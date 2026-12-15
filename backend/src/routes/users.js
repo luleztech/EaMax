@@ -6,6 +6,7 @@ const {
   syncUserPremiumFlagsByExternalId,
   buildUserSummaryResponse,
 } = require('../services/userEntitlements');
+const { claimWelcomeOffer } = require('../services/welcomeOfferService');
 
 const router = express.Router();
 
@@ -259,6 +260,24 @@ router.post('/:externalId/channels/:channelId/unlock', async (req, res, next) =>
       success: true,
       pointsSpent: pointsRequired,
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Claim one-time first-open Welcome Offer (server-enforced per user + device)
+router.post('/:externalId/welcome-offer/claim', async (req, res, next) => {
+  try {
+    const paramsSchema = z.object({
+      externalId: z.string().min(1),
+    });
+    const { externalId } = paramsSchema.parse(req.params);
+    const deviceId = String(
+      req.body?.deviceId || req.body?.device_id || req.headers['x-device-id'] || '',
+    ).trim() || null;
+
+    const result = await claimWelcomeOffer({ externalId, deviceId });
+    return res.json(result);
   } catch (err) {
     return next(err);
   }

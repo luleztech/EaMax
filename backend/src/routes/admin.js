@@ -2102,6 +2102,12 @@ router.get('/ads/stats', async (req, res, next) => {
   }
 });
 
+const {
+  getWelcomeOfferConfig,
+  updateWelcomeOfferConfig,
+  getWelcomeOfferStats,
+} = require('../services/welcomeOfferService');
+
 // Admin: get channels premium-only setting (same as public, for admin UI consistency)
 router.get('/settings/channels-premium-only', async (req, res, next) => {
   try {
@@ -2140,6 +2146,44 @@ router.put('/settings/channels-premium-only', async (req, res, next) => {
     return res.json({ channelsPremiumOnly: !!channelsPremiumOnly });
   } catch (err) {
     console.error('[Admin] channels-premium-only update error:', err?.message || err);
+    return next(err);
+  }
+});
+
+// Admin: get welcome offer configuration + live conversion stats
+router.get('/settings/welcome-offer', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store, max-age=0');
+    const [config, stats] = await Promise.all([
+      getWelcomeOfferConfig(),
+      getWelcomeOfferStats(),
+    ]);
+    return res.json({ config, stats });
+  } catch (err) {
+    console.error('[Admin] get welcome-offer error:', err?.message || err);
+    return next(err);
+  }
+});
+
+// Admin: update welcome offer configuration (toggle ON/OFF, message, duration, copy, confetti)
+router.put('/settings/welcome-offer', async (req, res, next) => {
+  try {
+    const bodySchema = z.object({
+      enabled: z.boolean().optional(),
+      badgeText: z.string().trim().min(1).max(48).optional(),
+      title: z.string().trim().min(1).max(80).optional(),
+      message: z.string().trim().min(1).max(400).optional(),
+      buttonText: z.string().trim().min(1).max(48).optional(),
+      durationMinutes: z.coerce.number().int().min(5).max(43200).optional(),
+      showConfetti: z.boolean().optional(),
+    });
+    const parsed = bodySchema.parse(req.body || {});
+    const config = await updateWelcomeOfferConfig(parsed);
+    const stats = await getWelcomeOfferStats();
+    pushConfigRefresh();
+    return res.json({ config, stats });
+  } catch (err) {
+    console.error('[Admin] update welcome-offer error:', err?.message || err);
     return next(err);
   }
 });

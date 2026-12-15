@@ -13,13 +13,15 @@ import {
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { adminSettingsAPI } from '../../config/api';
 
-const SettingsSection = () => {
+const SettingsSection = ({ onNavigate }) => {
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [channelsPremiumOnly, setChannelsPremiumOnly] = useState(false);
   const [channelsPremiumOnlyLoading, setChannelsPremiumOnlyLoading] = useState(true);
   const [channelsPremiumOnlySaving, setChannelsPremiumOnlySaving] = useState(false);
+  const [welcomeOffer, setWelcomeOffer] = useState({ enabled: false, durationMinutes: 60, message: '' });
+  const [welcomeOfferSaving, setWelcomeOfferSaving] = useState(false);
   const [sonicConfigured, setSonicConfigured] = useState(true);
   const [paymentProviderLoading, setPaymentProviderLoading] = useState(true);
   const [statusModalVisible, setStatusModalVisible] = useState(false);
@@ -35,14 +37,16 @@ const SettingsSection = () => {
   useEffect(() => {
     const loadSettings = async () => {
       try {
-        const [whatsappRes, premiumRes, providerRes] = await Promise.all([
+        const [whatsappRes, premiumRes, providerRes, welcomeRes] = await Promise.all([
           adminSettingsAPI.getWhatsAppNumber(),
           adminSettingsAPI.getChannelsPremiumOnly().catch(() => ({ channelsPremiumOnly: false })),
           adminSettingsAPI.getPaymentProvider().catch(() => ({ paymentProvider: 'sonicpesa', configured: false })),
+          adminSettingsAPI.getWelcomeOffer().catch(() => null),
         ]);
         if (whatsappRes.number) setWhatsappNumber(whatsappRes.number);
         setChannelsPremiumOnly(!!premiumRes.channelsPremiumOnly);
         setSonicConfigured(providerRes.configured !== false);
+        if (welcomeRes?.config) setWelcomeOffer(welcomeRes.config);
       } catch (error) {
         console.error('Failed to load settings:', error);
       } finally {
@@ -90,6 +94,29 @@ const SettingsSection = () => {
       showStatusModal('Update failed', 'Could not update access mode. Try again.');
     } finally {
       setChannelsPremiumOnlySaving(false);
+    }
+  };
+
+  const handleWelcomeOfferToggle = async (value) => {
+    if (welcomeOfferSaving) return;
+    const prev = welcomeOffer;
+    setWelcomeOffer((w) => ({ ...w, enabled: value }));
+    try {
+      setWelcomeOfferSaving(true);
+      const res = await adminSettingsAPI.updateWelcomeOffer({ enabled: value });
+      if (res?.config) setWelcomeOffer(res.config);
+      showStatusModal(
+        'Ofa ya Karibu imesasishwa',
+        value
+          ? 'Ofa ya Karibu imewashwa kwa wateja wapya.'
+          : 'Ofa ya Karibu imezimwa.',
+      );
+    } catch (error) {
+      console.error('Failed to toggle welcome offer:', error);
+      setWelcomeOffer(prev);
+      showStatusModal('Imeshindwa', 'Haikuweza kusasisha Ofa ya Karibu. Jaribu tena.');
+    } finally {
+      setWelcomeOfferSaving(false);
     }
   };
 
@@ -172,6 +199,47 @@ const SettingsSection = () => {
                 />
               )}
             </View>
+          </View>
+        </View>
+
+        <View style={styles.settingsCard}>
+          <View style={styles.headerSection}>
+            <Text style={styles.settingsTitle}>Ofa ya Karibu</Text>
+          </View>
+          <View style={styles.contactItem}>
+            <View style={styles.contactHeader}>
+              <View style={[styles.contactIconContainer, { backgroundColor: 'rgba(251, 191, 36, 0.18)' }]}>
+                <Icon name="party-popper" size={24} color="#fbbf24" />
+              </View>
+              <View style={styles.contactInfo}>
+                <Text style={styles.singleLabel}>Zawadi kwa wateja wapya</Text>
+                <Text style={styles.singleLabelSmall} numberOfLines={2}>
+                  {welcomeOffer.enabled
+                    ? `IMEWASHWA · Dakika ${welcomeOffer.durationMinutes || 60} · ${welcomeOffer.message || 'Umezawadiwa muda wa lisaa 1 kutazama chaneli zote bure'}`
+                    : 'Washa ili kutuma ofa kwa wateja wapya'}
+                </Text>
+              </View>
+              {welcomeOfferSaving ? (
+                <ActivityIndicator size="small" color="#fbbf24" />
+              ) : (
+                <Switch
+                  value={!!welcomeOffer.enabled}
+                  onValueChange={handleWelcomeOfferToggle}
+                  trackColor={{ false: '#374151', true: '#14b8a6' }}
+                  thumbColor="#fff"
+                />
+              )}
+            </View>
+            {onNavigate ? (
+              <TouchableOpacity
+                style={[styles.saveButton, { backgroundColor: 'rgba(45, 212, 191, 0.16)', borderWidth: 1, borderColor: 'rgba(45, 212, 191, 0.35)' }]}
+                onPress={() => onNavigate('welcome')}>
+                <Icon name="tune-variant" size={17} color="#2dd4bf" />
+                <Text style={[styles.saveButtonText, { color: '#2dd4bf' }]}>
+                  Hariri ujumbe, muda na takwimu
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
 

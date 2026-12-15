@@ -127,7 +127,7 @@ const OverviewSection = ({ refreshKey, onNavigate, onNotify }) => {
         <Text style={styles.heroLabel}>Revenue today</Text>
         <Text style={styles.heroValue}>{formatTsh(stats?.todayRevenue ?? stats?.revenue ?? 0)}</Text>
         <Text style={styles.heroSub}>
-          {stats?.completedPaymentsToday ?? 0} payments today · {formatTsh(stats?.allTimeRevenue ?? 0)} all time
+          {stats?.completedPaymentsToday ?? 0} payments today
         </Text>
       </Card>
 

@@ -1,3 +1,4 @@
+// @refresh reset
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Switch, Alert, RefreshControl } from 'react-native';
 import { TouchableOpacity as GHTouchable } from 'react-native-gesture-handler';
@@ -22,8 +23,9 @@ import {
   toast,
 } from '../ui/kit';
 
-/** Sections mirror the user app: free channels first, then one tab per category. */
+/** Sections mirror the user app: All first for global ordering, then free and each category. */
 const SECTIONS = [
+  { key: 'all', label: 'All', server: null },
   { key: 'bure', label: 'Free', server: 'bure' },
   { key: 'football', label: 'Football', server: 'football', color: '#10b981' },
   { key: 'habari', label: 'News', server: 'habari', color: '#ef4444' },
@@ -33,14 +35,14 @@ const SECTIONS = [
   { key: 'katuni', label: 'Cartoons', server: 'katuni', color: '#f59e0b' },
   { key: 'sayansi', label: 'Science', server: 'sayansi', color: '#8b5cf6' },
 ];
-const CATEGORY_OPTIONS = SECTIONS.filter((s) => s.key !== 'bure');
+const CATEGORY_OPTIONS = SECTIONS.filter((s) => s.key !== 'all' && s.key !== 'bure');
 const DRM_OPTIONS = ['NONE', 'CLEARKEY', 'WIDEVINE', 'PLAYREADY'];
 
 const isFree = (ch) => !!(ch?.unlock_to_free === true || ch?.unlockToFree === true);
 const sectionOf = (ch) => {
   if (isFree(ch)) return 'bure';
   const cat = String(ch?.category || 'football').toLowerCase();
-  return SECTIONS.some((s) => s.key === cat) ? cat : 'other';
+  return CATEGORY_OPTIONS.some((s) => s.key === cat) ? cat : 'other';
 };
 // sort_order 0 is a valid position (first) – never treat it as "missing".
 const orderValue = (c) => {
@@ -130,7 +132,7 @@ const ChannelsSection = () => {
   const [channels, setChannels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [section, setSection] = useState(null);
+  const [section, setSection] = useState('all');
   const [query, setQuery] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -158,7 +160,7 @@ const ChannelsSection = () => {
   }, [load]);
 
   const counts = useMemo(() => {
-    const c = {};
+    const c = { all: channels.length };
     channels.forEach((ch) => {
       const k = sectionOf(ch);
       c[k] = (c[k] || 0) + 1;
@@ -166,20 +168,13 @@ const ChannelsSection = () => {
     return c;
   }, [channels]);
 
-  // Default to the first section that has channels.
-  useEffect(() => {
-    if (section == null && channels.length) {
-      const first = SECTIONS.find((s) => counts[s.key]);
-      setSection(first ? first.key : 'football');
-    }
-  }, [channels.length, counts, section]);
-
   const searching = query.trim().length > 0;
   const visible = useMemo(() => {
     if (searching) {
       const q = query.trim().toLowerCase();
       return channels.filter((c) => String(c.name || '').toLowerCase().includes(q));
     }
+    if (section === 'all') return channels;
     return channels.filter((c) => sectionOf(c) === section);
   }, [channels, section, query, searching]);
 
@@ -205,6 +200,13 @@ const ChannelsSection = () => {
   const onDragEnd = useCallback(
     ({ data }) => {
       if (!sectionDef) return;
+      if (section === 'all') {
+        const next = data.map((c, i) => ({ ...c, sort_order: i }));
+        channelsRef.current = next;
+        setChannels(next);
+        persistOrder(null, next.map((c) => c.id));
+        return;
+      }
       const prev = channelsRef.current;
       // Put the reordered section back into the same slots of the global list.
       const slots = [];
@@ -215,6 +217,7 @@ const ChannelsSection = () => {
       slots.forEach((slot, i) => {
         next[slot] = data[i];
       });
+      channelsRef.current = next;
       setChannels(next);
       persistOrder(sectionDef.server, data.map((c) => c.id));
     },
@@ -233,7 +236,11 @@ const ChannelsSection = () => {
 
   const openNew = () => {
     setEditing(null);
-    setForm(emptyForm(sectionDef && sectionDef.key !== 'bure' ? sectionDef.key : 'football', section === 'bure'));
+    const defaultCategory =
+      sectionDef && sectionDef.key !== 'all' && sectionDef.key !== 'bure'
+        ? sectionDef.key
+        : 'football';
+    setForm(emptyForm(defaultCategory, section === 'bure'));
     setSheetOpen(true);
   };
 

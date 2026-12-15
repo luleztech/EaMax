@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../interceptors/app_update_interceptor.dart';
 import '../models/api_exceptions.dart';
 import '../models/channel_playback.dart';
+import '../services/live_football_service.dart';
 import '../utils/tz_payment_config.dart';
 import 'app_version.dart';
 
@@ -245,6 +246,19 @@ class UserApi {
       body: {'fcmToken': fcmToken},
     );
   }
+
+  /// Claim one-time first-open Welcome Offer (server-enforced per user + device).
+  Future<Map<String, dynamic>> claimWelcomeOffer(String externalId) async {
+    final deviceId = await _getDeviceId();
+    final r = await apiRequest(
+      '/api/users/$externalId/welcome-offer/claim',
+      method: 'POST',
+      body: {'deviceId': deviceId},
+      enableRetries: false,
+      timeout: const Duration(seconds: 15),
+    );
+    return Map<String, dynamic>.from(r as Map);
+  }
 }
 
 class ChannelsApi {
@@ -322,20 +336,56 @@ class MatchesApi {
 }
 
 class ScheduleApi {
-  /// Leotena-style schedule for the Ratiba tab (programmes + matches).
-  Future<List<dynamic>> getSchedule() async {
+  bool _hasLiveFeedRows(List<dynamic> rows) {
+    for (final r in rows) {
+      if (r is Map && (r['source'] == 'live_feed' || r['source'] == 'admin_enriched')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Leotena-style schedule + real-time live scores & upcoming 7-day matches.
+  Future<List<dynamic>> getSchedule({bool forceRefresh = false}) async {
+    List<dynamic> serverRows = const [];
     try {
       final data = await apiRequest('/api/schedule');
-      if (data is List) return data;
-      return [];
+      if (data is List) serverRows = data;
     } catch (e) {
       final msg = e.toString().toLowerCase();
       if (msg.contains('404') || msg.contains('not found')) {
-        // Older backends: fall back to legacy matches endpoint.
-        return MatchesApi().getUpcomingMatches();
+        serverRows = await MatchesApi().getUpcomingMatches();
       }
-      rethrow;
     }
+
+    if (_hasLiveFeedRows(serverRows)) {
+      return serverRows;
+    }
+
+    // Fallback when production backend hasn't been deployed with liveFootballService yet:
+    // fetch real live scores + 7-day fixtures + team icons directly and merge with admin rows.
+    final liveRows = await LiveFootballFallbackService.fetchFixtures(forceRefresh: forceRefresh);
+    return LiveFootballFallbackService.mergeWithServerSchedule(serverRows, liveRows);
+  }
+
+  /// Live scoreboard & multi-day fixture snapshot (for Ratiba auto-refresh).
+  Future<List<dynamic>> getLiveSchedule({bool forceRefresh = false}) async {
+    try {
+      final q = forceRefresh ? '?refresh=true' : '';
+      final data = await apiRequest(
+        '/api/schedule/live$q',
+        enableRetries: false,
+        timeout: const Duration(seconds: 15),
+      );
+      if (data is Map && data['items'] is List) {
+        final items = List<dynamic>.from(data['items'] as List);
+        if (_hasLiveFeedRows(items)) return items;
+      }
+      if (data is List && _hasLiveFeedRows(data)) return data;
+    } catch (_) {
+      // Backend /api/schedule/live not deployed yet -> fall through to direct live merge
+    }
+    return getSchedule(forceRefresh: forceRefresh);
   }
 
   Future<void> setReminder(String scheduleId, String externalId) async {

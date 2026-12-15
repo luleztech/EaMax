@@ -437,6 +437,19 @@ export const adminSettingsAPI = {
       body: JSON.stringify({ paymentProvider }),
     });
   },
+
+  // Get first-time user welcome offer config + live stats
+  getWelcomeOffer: async () => {
+    return apiRequest('/api/admin/settings/welcome-offer');
+  },
+
+  // Update first-time user welcome offer config
+  updateWelcomeOffer: async (payload) => {
+    return apiRequest('/api/admin/settings/welcome-offer', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
 };
 
 /**

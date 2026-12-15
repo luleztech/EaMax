@@ -109,6 +109,10 @@ runEnterpriseMigrations().catch((err) => {
   console.warn('[Migrations] Enterprise bootstrap (non-fatal):', err.message || err);
 });
 
+require('./services/welcomeOfferService').ensureWelcomeOfferTables().catch((err) => {
+  console.warn('[Migrations] Welcome offer tables (non-fatal):', err.message || err);
+});
+
 // Ensure drm_clear_key column exists on channels (run once on startup)
 query(
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS drm_clear_key TEXT`
