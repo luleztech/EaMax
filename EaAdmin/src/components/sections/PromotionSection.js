@@ -41,36 +41,19 @@ const OFFER_KINDS = [
   },
 ];
 
-const ACCESS_DURATION_UNITS = [
-  { id: 'minutes', label: 'Dakika' },
-  { id: 'hours', label: 'Masaa' },
-  { id: 'days', label: 'Siku' },
-  { id: 'weeks', label: 'Wiki' },
-  { id: 'months', label: 'Miezi' },
-];
-
 const STAY_UNITS = [
-  { id: 'minutes', label: 'Dakika' },
-  { id: 'hours', label: 'Masaa' },
-  { id: 'days', label: 'Siku' },
-  { id: 'weeks', label: 'Wiki' },
+  { id: 'minutes', label: 'Dakika', placeholder: 'mf. 40' },
+  { id: 'hours', label: 'Masaa', placeholder: 'mf. 2' },
+  { id: 'days', label: 'Siku', placeholder: 'mf. 1' },
+  { id: 'weeks', label: 'Wiki', placeholder: 'mf. 1' },
 ];
 
-const STAY_PRESETS = [
-  { label: 'Dak 40', value: '40', unit: 'minutes' },
-  { label: 'Saa 2', value: '2', unit: 'hours' },
-  { label: 'Saa 6', value: '6', unit: 'hours' },
-  { label: 'Siku 1', value: '1', unit: 'days' },
-  { label: 'Siku 3', value: '3', unit: 'days' },
-  { label: 'Wiki 1', value: '1', unit: 'weeks' },
-];
-
-const QUOTA_PRESETS = [
-  { label: '50', value: '50' },
-  { label: '100', value: '100' },
-  { label: '200', value: '200' },
-  { label: '500', value: '500' },
-  { label: 'Bila kikomo', value: '' },
+const ACCESS_DURATION_UNITS = [
+  { id: 'minutes', label: 'Dakika', placeholder: 'mf. 30' },
+  { id: 'hours', label: 'Masaa', placeholder: 'mf. 2' },
+  { id: 'days', label: 'Siku', placeholder: 'mf. 7' },
+  { id: 'weeks', label: 'Wiki', placeholder: 'mf. 2' },
+  { id: 'months', label: 'Miezi', placeholder: 'mf. 1' },
 ];
 
 const SHOW_MODES = [
@@ -194,6 +177,7 @@ const emptyForm = (initialType = 'ofa') => {
     offerDurationUnit: 'days',
     offerStayValue: '1',
     offerStayUnit: 'days',
+    hasQuotaLimit: true,
     offerMaxClaims: '200',
   };
 };
@@ -259,6 +243,7 @@ const PromotionSection = () => {
       offerDurationUnit: item.offerDurationUnit || 'days',
       offerStayValue: stay.value,
       offerStayUnit: stay.unit,
+      hasQuotaLimit: !!(item.offerMaxClaims && Number(item.offerMaxClaims) > 0),
       offerMaxClaims: item.offerMaxClaims ? String(item.offerMaxClaims) : '',
     });
     setModalOpen(true);
@@ -297,7 +282,7 @@ const PromotionSection = () => {
       const stayUnit = form.offerStayUnit || 'days';
       const stayMins = unitToMinutes(stayVal, stayUnit);
       const endsIso = new Date(Date.now() + stayMins * 60 * 1000).toISOString();
-      const maxClaimsNum = Number(form.offerMaxClaims);
+      const maxClaimsNum = form.hasQuotaLimit ? Number(form.offerMaxClaims) : 0;
 
       payload.offerKind = kind;
       payload.offerDurationValue = durVal;
@@ -339,6 +324,10 @@ const PromotionSection = () => {
       }
       if (!(Number(form.offerStayValue) > 0)) {
         Alert.alert('Thibitisha', 'Weka muda wa ofa kukaa hewani (mf. 1 siku, 2 masaa, 40 dakika)');
+        return;
+      }
+      if (form.hasQuotaLimit && !(Number(form.offerMaxClaims) > 0)) {
+        Alert.alert('Thibitisha', 'Weka idadi ya watu wa kudaka ofa (mf. 200)');
         return;
       }
       if (form.offerKind === 'discount') {
@@ -735,73 +724,72 @@ const PromotionSection = () => {
                       ? '2. Muda wa kutazama chaneli bure'
                       : '3. Muda wa kifurushi'}
                   </Text>
-                  <View style={styles.inlineNumberRow}>
-                    <TextInput
-                      style={styles.inlineNumberInput}
-                      value={form.offerDurationValue}
-                      onChangeText={(v) => setField('offerDurationValue', v.replace(/\D/g, ''))}
-                      keyboardType="numeric"
-                      placeholder="7"
-                      placeholderTextColor="#64748b"
-                    />
-                    <View style={styles.inlineChips}>
-                      {ACCESS_DURATION_UNITS.map((u) => (
-                        <Chip
-                          key={u.id}
-                          label={u.label}
-                          active={form.offerDurationUnit === u.id}
-                          onPress={() => setField('offerDurationUnit', u.id)}
-                        />
-                      ))}
-                    </View>
+                  <View style={styles.chipRow}>
+                    {ACCESS_DURATION_UNITS.map((u) => (
+                      <Chip
+                        key={u.id}
+                        label={u.label}
+                        active={form.offerDurationUnit === u.id}
+                        onPress={() => setField('offerDurationUnit', u.id)}
+                      />
+                    ))}
                   </View>
+                  {(() => {
+                    const u =
+                      ACCESS_DURATION_UNITS.find((x) => x.id === form.offerDurationUnit) ||
+                      ACCESS_DURATION_UNITS[2];
+                    return (
+                      <View style={styles.unitInputRow}>
+                        <TextInput
+                          style={styles.unitInputBox}
+                          value={form.offerDurationValue}
+                          onChangeText={(v) => setField('offerDurationValue', v.replace(/\D/g, ''))}
+                          keyboardType="numeric"
+                          placeholder={u.placeholder}
+                          placeholderTextColor="#64748b"
+                        />
+                        <View style={styles.unitTag}>
+                          <Text style={styles.unitTagText}>{u.label}</Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
 
-                  {/* 4. Offer Stay Duration (Simple Countdown — NO date/time typing!) */}
+                  {/* 4. Offer Stay Duration (Countdown) */}
                   <Text style={styles.sectionHeading}>
                     {form.offerKind === 'free'
                       ? '3. Ofa ikae hewani muda gani? (Countdown)'
                       : '4. Ofa ikae hewani muda gani? (Countdown)'}
                   </Text>
                   <View style={styles.chipRow}>
-                    {STAY_PRESETS.map((p) => {
-                      const active =
-                        form.offerStayValue === p.value && form.offerStayUnit === p.unit;
-                      return (
-                        <Chip
-                          key={p.label}
-                          label={p.label}
-                          active={active}
-                          onPress={() =>
-                            setForm((f) => ({
-                              ...f,
-                              offerStayValue: p.value,
-                              offerStayUnit: p.unit,
-                            }))
-                          }
-                        />
-                      );
-                    })}
+                    {STAY_UNITS.map((u) => (
+                      <Chip
+                        key={u.id}
+                        label={u.label}
+                        active={form.offerStayUnit === u.id}
+                        onPress={() => setField('offerStayUnit', u.id)}
+                      />
+                    ))}
                   </View>
-                  <View style={styles.inlineNumberRow}>
-                    <TextInput
-                      style={styles.inlineNumberInput}
-                      value={form.offerStayValue}
-                      onChangeText={(v) => setField('offerStayValue', v.replace(/\D/g, ''))}
-                      keyboardType="numeric"
-                      placeholder="1"
-                      placeholderTextColor="#64748b"
-                    />
-                    <View style={styles.inlineChips}>
-                      {STAY_UNITS.map((u) => (
-                        <Chip
-                          key={u.id}
-                          label={u.label}
-                          active={form.offerStayUnit === u.id}
-                          onPress={() => setField('offerStayUnit', u.id)}
+                  {(() => {
+                    const u =
+                      STAY_UNITS.find((x) => x.id === form.offerStayUnit) || STAY_UNITS[2];
+                    return (
+                      <View style={styles.unitInputRow}>
+                        <TextInput
+                          style={styles.unitInputBox}
+                          value={form.offerStayValue}
+                          onChangeText={(v) => setField('offerStayValue', v.replace(/\D/g, ''))}
+                          keyboardType="numeric"
+                          placeholder={u.placeholder}
+                          placeholderTextColor="#64748b"
                         />
-                      ))}
-                    </View>
-                  </View>
+                        <View style={styles.unitTag}>
+                          <Text style={styles.unitTagText}>{u.label}</Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
 
                   {/* 5. Max Claims Quota */}
                   <Text style={styles.sectionHeading}>
@@ -810,22 +798,38 @@ const PromotionSection = () => {
                       : '5. Idadi ya watu wa kudaka (Nafasi)'}
                   </Text>
                   <View style={styles.chipRow}>
-                    {QUOTA_PRESETS.map((q) => (
-                      <Chip
-                        key={q.label}
-                        label={q.label}
-                        active={form.offerMaxClaims === q.value}
-                        onPress={() => setField('offerMaxClaims', q.value)}
-                      />
-                    ))}
+                    <Chip
+                      label="Weka kikomo"
+                      active={!!form.hasQuotaLimit}
+                      onPress={() =>
+                        setForm((f) => ({
+                          ...f,
+                          hasQuotaLimit: true,
+                          offerMaxClaims: f.offerMaxClaims || '200',
+                        }))
+                      }
+                    />
+                    <Chip
+                      label="Bila kikomo"
+                      active={!form.hasQuotaLimit}
+                      onPress={() => setForm((f) => ({ ...f, hasQuotaLimit: false, offerMaxClaims: '' }))}
+                    />
                   </View>
-                  <Field
-                    label="Au andika idadi (acha wazi kama haina kikomo)"
-                    value={form.offerMaxClaims}
-                    onChangeText={(v) => setField('offerMaxClaims', v.replace(/\D/g, ''))}
-                    keyboardType="numeric"
-                    placeholder="mf. 200"
-                  />
+                  {form.hasQuotaLimit ? (
+                    <View style={styles.unitInputRow}>
+                      <TextInput
+                        style={styles.unitInputBox}
+                        value={form.offerMaxClaims}
+                        onChangeText={(v) => setField('offerMaxClaims', v.replace(/\D/g, ''))}
+                        keyboardType="numeric"
+                        placeholder="mf. 200"
+                        placeholderTextColor="#64748b"
+                      />
+                      <View style={styles.unitTag}>
+                        <Text style={styles.unitTagText}>Watu</Text>
+                      </View>
+                    </View>
+                  ) : null}
 
                   <Text style={styles.audienceNote}>
                     Inaonekana kwa wateja wa Bure na walioisha muda pekee. Ikifika 0 au muda kuisha inajifunga yenyewe.
@@ -1168,26 +1172,36 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   discountPreviewText: { color: '#a3e635', fontSize: 12, fontWeight: '700', flex: 1 },
-  inlineNumberRow: {
+  unitInputRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    marginBottom: 8,
-  },
-  inlineNumberInput: {
-    width: 72,
+    alignItems: 'center',
     backgroundColor: '#020617',
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#334155',
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  unitInputBox: {
+    flex: 1,
     color: '#fff',
-    paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     fontSize: 16,
     fontWeight: '800',
-    textAlign: 'center',
   },
-  inlineChips: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  unitTag: {
+    backgroundColor: '#1e293b',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderLeftWidth: 1,
+    borderColor: '#334155',
+  },
+  unitTagText: {
+    color: '#a3e635',
+    fontSize: 13,
+    fontWeight: '800',
+  },
   audienceNote: {
     color: '#64748b',
     fontSize: 11.5,
