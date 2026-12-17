@@ -1,4 +1,5 @@
 const { query, pool } = require('../db');
+const { parseOfferPlanInterval } = require('./campaignOfferHelpers');
 const {
   isPremiumActive,
   buildPremiumPayload,
@@ -74,6 +75,24 @@ const unlockAllChannelsInTransaction = async (client, userId, { required = true 
 };
 
 const grantPremiumWithIntervalInTransaction = async (client, userId, planInterval) => {
+  // Lock the user row first so concurrent grants always stack atomically without racing.
+  const beforeRes = await client.query(
+    `SELECT id, external_id, is_premium, premium_expires_at, blocked
+       FROM users
+      WHERE id = $1
+      FOR UPDATE`,
+    [userId],
+  );
+  if (beforeRes.rowCount !== 1) {
+    throw new Error(`User id=${userId} not found`);
+  }
+  const before = beforeRes.rows[0];
+  const beforeExp = before.premium_expires_at ? new Date(before.premium_expires_at) : null;
+  const now = new Date();
+  const hadActiveRemaining = !!(beforeExp && !Number.isNaN(beforeExp.getTime()) && beforeExp > now);
+
+  // Strictly additive: GREATEST(COALESCE(premium_expires_at, now()), now()) + interval.
+  // Never wipes or shortens an existing active subscription.
   const userUpdate = await client.query(
     `UPDATE users
         SET is_premium = TRUE,
@@ -86,7 +105,33 @@ const grantPremiumWithIntervalInTransaction = async (client, userId, planInterva
   if (userUpdate.rowCount !== 1) {
     throw new Error(`Failed to update user id=${userId} (rowCount=${userUpdate.rowCount})`);
   }
-  return userUpdate.rows[0];
+  const updated = userUpdate.rows[0];
+  const afterExp = updated.premium_expires_at ? new Date(updated.premium_expires_at) : null;
+
+  // Invariant guard: stacked expiry must strictly exceed any prior active expiry.
+  if (hadActiveRemaining && (!afterExp || afterExp <= beforeExp)) {
+    throw new Error(
+      `Additive grant invariant violated for user id=${userId} (before=${beforeExp.toISOString()}, after=${afterExp ? afterExp.toISOString() : 'null'})`,
+    );
+  }
+
+  // Best-effort reset of expiry reminder timestamp so future expiry reminders work cleanly.
+  await client.query('SAVEPOINT reset_expiry_reminder');
+  try {
+    await client.query(
+      'UPDATE users SET subscription_expiry_reminder_sent_at = NULL WHERE id = $1',
+      [userId],
+    );
+    await client.query('RELEASE SAVEPOINT reset_expiry_reminder');
+  } catch (_) {
+    await client.query('ROLLBACK TO SAVEPOINT reset_expiry_reminder').catch(() => {});
+  }
+
+  return {
+    ...updated,
+    expiresBefore: before.premium_expires_at || null,
+    stacked: hadActiveRemaining,
+  };
 };
 
 /** Convert EaAdmin duration picker → PostgreSQL interval (additive grants). */
@@ -96,6 +141,9 @@ const adminDurationToPlanInterval = (duration, unit) => {
     throw new Error('Duration must be a positive number');
   }
   switch (String(unit || 'days').toLowerCase()) {
+    case 'minutes':
+      if (n > 43200) throw new Error('Maximum admin grant is 43200 minutes (30 days)');
+      return `${n} minutes`;
     case 'hours':
       if (n > 8760) throw new Error('Maximum admin grant is 8760 hours (1 year)');
       return `${n} hours`;
@@ -366,8 +414,8 @@ const repairCompletedPaymentsMissingPremium = async () => {
     if (fromPlan) return fromPlan;
     const planKey = String(plan || '').toLowerCase();
     if (planKey.startsWith('offer:')) {
-      const days = parseInt(planKey.split(':')[1], 10);
-      if (Number.isFinite(days) && days > 0 && days <= 366) return `${days} days`;
+      const parsed = parseOfferPlanInterval(planKey);
+      if (parsed) return parsed;
     }
     try {
       const plans = await getActivePlans();

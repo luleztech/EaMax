@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -10,11 +9,12 @@ import '../models/carousel_slide.dart';
 import '../models/channel_playback.dart';
 import '../models/channel_ui.dart';
 import '../models/schedule_item.dart';
-import '../player/core/playback_orchestrator.dart';
-import '../player/core/playback_session.dart';
+import '../player/eamax_playback_source.dart';
 import '../services/player_playback_service.dart';
+import '../widgets/player/eamax_web_player.dart';
 import '../screens/plans_tab.dart';
 import '../screens/profile_screen.dart';
+import '../screens/radios_tab.dart';
 import '../screens/settings_screen.dart';
 import '../services/home_data_cache.dart';
 import '../services/ratiba_reminders.dart';
@@ -103,6 +103,7 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
   String _homeCategory = 'all';
   String _channelsCategory = 'all';
   List<CarouselSlide> _carousel = [];
+  List<ChannelUi>? _orderedChannels;
   List<ChannelUi> _football = [];
   Map<String, List<ChannelUi>> _byCat = {
     for (final g in _movieGenres) g.key: [],
@@ -179,6 +180,7 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     _channelDataCache.clear();
     _channelDataCacheTime.clear();
     _enforceTabAvailability();
+    unawaited(_loadChannels());
     setState(() {});
   }
 
@@ -239,10 +241,14 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     super.dispose();
   }
 
-  List<ChannelUi> _allChannels() => [
-        ..._football,
-        ..._byCat.values.expand((list) => list),
-      ];
+  List<ChannelUi> _allChannels() {
+    final ordered = _orderedChannels;
+    if (ordered != null && ordered.isNotEmpty) return ordered;
+    return [
+      ..._football,
+      ..._byCat.values.expand((list) => list),
+    ];
+  }
 
   @override
   void didUpdateWidget(covariant CombinedHome oldWidget) {
@@ -359,13 +365,21 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
   }
 
   void _applyChannelRows(List<Map<String, dynamic>> rows) {
+    final sortedRows = List<Map<String, dynamic>>.from(rows)
+      ..sort((a, b) {
+        final c = _channelSortKey(a).compareTo(_channelSortKey(b));
+        if (c != 0) return c;
+        return ((a['id'] as num?) ?? 0).compareTo((b['id'] as num?) ?? 0);
+      });
+
+    final ordered = <ChannelUi>[];
     final football = <ChannelUi>[];
     final cat = {
       for (final g in _movieGenres) g.key: <ChannelUi>[],
     };
     cat['habari'] = [];
 
-    for (final ch in rows) {
+    for (final ch in sortedRows) {
       if (ch['is_active'] == false) continue;
       final id = _parseChannelId(ch['id']);
       if (id == null) continue;
@@ -388,6 +402,7 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
         icon: category == 'football' ? 'soccer' : (category == 'movies' ? 'movie' : 'television'),
         apiRow: Map<String, dynamic>.from(ch),
       );
+      ordered.add(mapped);
       if (category == 'football') {
         football.add(mapped);
       } else if (cat.containsKey(category)) {
@@ -397,6 +412,7 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
       }
     }
 
+    _orderedChannels = ordered;
     _football = football;
     _byCat = cat;
   }
@@ -451,9 +467,10 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
   }
 
   /// Syncs admin channel mode + carousel + channels + matches (same as pull-to-refresh).
-  Future<void> reloadRemoteData() async {
+  Future<void> reloadRemoteData({bool force = false}) async {
     final now = DateTime.now();
-    if (_lastRemoteReload != null &&
+    if (!force &&
+        _lastRemoteReload != null &&
         now.difference(_lastRemoteReload!) < _homeReloadDebounce) {
       return;
     }
@@ -477,7 +494,7 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     }
   }
 
-  Future<void> _onRefresh() => reloadRemoteData();
+  Future<void> _onRefresh() => reloadRemoteData(force: true);
 
   Future<void> _refreshPoints() async {
     final uid = await getStoredUserId();
@@ -489,42 +506,107 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     } catch (_) {}
   }
 
-  /// Opens playback using admin global + per-channel player engine.
+  /// Resolves a channel for the in-player channel switcher without leaving EaMax Player.
+  Future<EamaxPlaybackSource?> _resolveChannelForSwitcher(ChannelUi ch) async {
+    if (_isChannelDisabledByEmergency(ch.id)) return null;
+    final warmPlayback = _playbackCache[ch.id];
+    final warmAge = _playbackCacheTime[ch.id];
+    if (warmPlayback != null &&
+        warmPlayback.streams.isNotEmpty &&
+        warmAge != null &&
+        DateTime.now().difference(warmAge) < _channelCacheTtl) {
+      final stream = warmPlayback.primary!;
+      final backups = warmPlayback.streams.length > 1
+          ? warmPlayback.streams.sublist(1)
+          : const <PlaybackStream>[];
+      return EamaxPlaybackSource.fromChannelUi(
+        ch,
+        channelData: warmPlayback.channelDataForStream(stream),
+        fallbackStreams: backups,
+        playbackEngineOverride: warmPlayback.effectiveEngine,
+      );
+    }
+
+    final cachedData = _isCacheValid(ch.id) ? _channelDataCache[ch.id] : null;
+    final quickData = cachedData ?? ch.apiRow;
+    final quickUrl = _channelExternalUrl(ch, quickData);
+    if (quickUrl.isNotEmpty) {
+      unawaited(_prefetchPlaybackBundle(ch));
+      return EamaxPlaybackSource.fromChannelUi(
+        ch,
+        channelData: quickData,
+        playbackEngineOverride: _playbackEngineFromData(quickData),
+      );
+    }
+
+    final playback = await _resolveChannelPlayback(ch);
+    if (playback != null && playback.streams.isNotEmpty) {
+      final stream = playback.primary!;
+      final channelData = playback.channelDataForStream(stream);
+      final backups = playback.streams.length > 1
+          ? playback.streams.sublist(1)
+          : const <PlaybackStream>[];
+      _playbackCache[ch.id] = playback;
+      _playbackCacheTime[ch.id] = DateTime.now();
+      _channelDataCache[ch.id] = Map<String, dynamic>.from(channelData);
+      _channelDataCacheTime[ch.id] = DateTime.now();
+      return EamaxPlaybackSource.fromChannelUi(
+        ch,
+        channelData: channelData,
+        fallbackStreams: backups,
+        playbackEngineOverride: playback.effectiveEngine,
+      );
+    }
+
+    final legacy = await _legacyChannelData(ch);
+    final legacyUrl = _channelExternalUrl(ch, legacy);
+    if (legacyUrl.isNotEmpty) {
+      final data = legacy ?? ch.apiRow;
+      return EamaxPlaybackSource.fromChannelUi(
+        ch,
+        channelData: data,
+        playbackEngineOverride: _playbackEngineFromData(data),
+      );
+    }
+    return null;
+  }
+
+  /// Opens playback inside EaMax Player.
   Future<void> _openVideoPlayback({
     required String url,
     String? channelName,
+    String? subtitle,
     int? channelId,
+    String? imageUrl,
     Map<String, dynamic>? channelData,
     List<PlaybackStream>? fallbackStreams,
     String? playbackEngineOverride,
     ChannelPlaybackBundle? playbackBundle,
   }) async {
-    if (playbackBundle != null) {
-      final session = PlaybackSession.fromBundle(playbackBundle);
-      await PlaybackOrchestrator.instance.openSession(
-        context: context,
-        session: session,
-        extractClearKey: _extractClearKeyPayload,
-        normalizeDrm: _normalizedDrmType,
-        extractToken: _extractPlaybackToken,
-        extractHeaders: _extractPlaybackHeaders,
-        extractAudioLanguage: _extractAudioLanguage,
-      );
-      return;
-    }
+    final effectiveUrl = playbackBundle?.primary?.url ?? url;
+    final effectiveData = playbackBundle?.primary != null
+        ? playbackBundle!.channelDataForStream(playbackBundle.primary!)
+        : channelData;
+    final effectiveBackups = playbackBundle != null && playbackBundle.streams.length > 1
+        ? playbackBundle.streams.sublist(1)
+        : fallbackStreams;
+    final effectiveEngine = playbackBundle?.effectiveEngine ?? playbackEngineOverride;
+
     await PlayerPlaybackService.open(
       context: context,
-      url: url,
+      url: effectiveUrl,
       channelName: channelName,
+      subtitle: subtitle,
       channelId: channelId,
-      channelData: channelData,
-      fallbackStreams: fallbackStreams,
-      playbackEngineOverride: playbackEngineOverride,
-      extractClearKey: _extractClearKeyPayload,
-      normalizeDrm: _normalizedDrmType,
-      extractToken: _extractPlaybackToken,
-      extractHeaders: _extractPlaybackHeaders,
-      extractAudioLanguage: _extractAudioLanguage,
+      imageUrl: imageUrl,
+      channelData: effectiveData,
+      fallbackStreams: effectiveBackups,
+      playbackEngineOverride: effectiveEngine,
+      allChannels: _allChannels(),
+      isPremium: widget.isPremium,
+      channelsPremiumOnly: widget.channelsPremiumOnly,
+      onOpenPayments: openPaymentsTab,
+      onResolveChannel: _resolveChannelForSwitcher,
     );
   }
 
@@ -548,42 +630,6 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     return url ?? '';
   }
 
-  String _extractPlaybackToken(Map<String, dynamic>? channelData) {
-    if (channelData == null) return '';
-    // Prefer SokaMax authXmlToken / nv-authorizations over generic tokens.
-    final headers = _extractPlaybackHeaders(channelData);
-    final nv = headers.entries
-        .where((e) => e.key.toLowerCase() == 'nv-authorizations')
-        .map((e) => e.value)
-        .firstOrNull;
-    if (nv != null && nv.trim().isNotEmpty) return nv.trim();
-    final raw =
-        channelData['authXmlToken'] ??
-        channelData['auth_xml_token'] ??
-        channelData['token'] ??
-        channelData['streamToken'] ??
-        channelData['stream_token'] ??
-        channelData['authToken'] ??
-        channelData['auth_token'];
-    return raw?.toString().trim() ?? '';
-  }
-
-  Map<String, String> _extractPlaybackHeaders(Map<String, dynamic>? channelData) {
-    if (channelData == null) return const {};
-    final candidates = <Object?>[
-      channelData['headers'],
-      channelData['streamHeaders'],
-      channelData['stream_headers'],
-      channelData['drmHeaders'],
-      channelData['drm_headers'],
-    ];
-    for (final candidate in candidates) {
-      final parsed = _toStringMap(candidate);
-      if (parsed.isNotEmpty) return parsed;
-    }
-    return const {};
-  }
-
   String _extractAudioLanguage(Map<String, dynamic>? channelData) {
     final policy = RemoteConfigService.playerConfig;
     final fallback = policy.defaultLanguage == 'en' ? 'en' : 'sw';
@@ -594,64 +640,6 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     if (lang == 'sw' || lang == 'en') return lang;
     if (lang.startsWith('en')) return 'en';
     return fallback;
-  }
-
-  /// ClearKey payload: hex string or JSON `{"keys":[...]}` from API (never shown to users).
-  String _extractClearKeyPayload(Map<String, dynamic>? channelData) {
-    if (channelData == null) return '';
-    final dynamic raw = channelData['drmClearKey'] ??
-        channelData['drm_clear_key'] ??
-        channelData['clearKeyHex'] ??
-        channelData['clear_keys'] ??
-        channelData['clearKeys'];
-    if (raw == null) return '';
-    if (raw is String) return raw.trim();
-    try {
-      return jsonEncode(raw);
-    } catch (_) {
-      return raw.toString();
-    }
-  }
-
-  String _normalizedDrmType(Map<String, dynamic>? channelData, String clearPayload, String playbackUrl) {
-    var d = (channelData?['drmType'] ?? channelData?['drm_type'] ?? 'NONE').toString().trim();
-    if (d.isEmpty) d = 'NONE';
-    var u = d.toUpperCase().replaceAll(RegExp(r'[\s\-]+'), '_');
-    if (u == 'CLEAR_KEY') u = 'CLEARKEY';
-    final ul = playbackUrl.toLowerCase();
-    final looksManifest = ul.contains('.mpd') ||
-        ul.contains('.m3u8') ||
-        ul.contains('.m3u') ||
-        ul.contains('manifest.php') ||
-        ul.contains('/api/channels/');
-    // Keys win over a stale WIDEVINE catalog tag (proxied play.mpd is ClearKey).
-    if (clearPayload.isNotEmpty && looksManifest) return 'CLEARKEY';
-    if (u != 'NONE') return u;
-    return 'NONE';
-  }
-
-  Map<String, String> _toStringMap(Object? raw) {
-    if (raw == null) return const {};
-    if (raw is Map) {
-      final out = <String, String>{};
-      raw.forEach((key, value) {
-        final k = key.toString().trim();
-        final v = value?.toString().trim() ?? '';
-        if (k.isNotEmpty && v.isNotEmpty) out[k] = v;
-      });
-      return out;
-    }
-    if (raw is String) {
-      final s = raw.trim();
-      if (s.isEmpty) return const {};
-      try {
-        final decoded = jsonDecode(s);
-        if (decoded is Map) return _toStringMap(decoded);
-      } catch (_) {
-        // Keep playback resilient when backend sends non-JSON header blobs.
-      }
-    }
-    return const {};
   }
 
   static const Duration _channelCacheTtl = Duration(minutes: 5);
@@ -719,9 +707,26 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     return false;
   }
 
-  /// Background: fill ClearKey/license caches while the user browses home.
+  /// Background: fill ClearKey/license caches and warm TCP+TLS sockets while the user browses home.
   Future<void> _warmPlaybackCaches() async {
+    unawaited(EamaxPlayerController.prewarmNative());
     final channels = _allChannels();
+    final warmUrls = <String>[];
+    final seenHosts = <String>{};
+    for (final ch in channels) {
+      final data = _isCacheValid(ch.id) ? _channelDataCache[ch.id] : ch.apiRow;
+      final url = _channelExternalUrl(ch, data);
+      if (url.isEmpty) continue;
+      final host = Uri.tryParse(url.split('|').first)?.host.toLowerCase() ?? '';
+      if (host.isNotEmpty && seenHosts.add(host)) {
+        warmUrls.add(url);
+        if (warmUrls.length >= 6) break;
+      }
+    }
+    if (warmUrls.isNotEmpty) {
+      unawaited(EamaxPlayerController.preconnectManyNative(warmUrls));
+    }
+
     for (final ch in channels) {
       if (!mounted) return;
       final data = _isCacheValid(ch.id) ? _channelDataCache[ch.id] : ch.apiRow;
@@ -753,7 +758,9 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
       await _openVideoPlayback(
         url: stream.url,
         channelName: ch.name,
+        subtitle: RemoteConfigService.categoryLabel(ch.category ?? 'Live TV'),
         channelId: ch.id,
+        imageUrl: ch.thumbnailUrl,
         channelData: channelData,
         playbackBundle: warmPlayback,
         playbackEngineOverride: _playbackEngineFromData(channelData),
@@ -770,7 +777,9 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
     await _openVideoPlayback(
       url: quickUrl,
       channelName: ch.name,
+      subtitle: RemoteConfigService.categoryLabel(ch.category ?? 'Live TV'),
       channelId: ch.id,
+      imageUrl: ch.thumbnailUrl,
       channelData: channelData,
       playbackEngineOverride: _playbackEngineFromData(channelData),
     );
@@ -804,7 +813,9 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
       await _openVideoPlayback(
         url: stream.url,
         channelName: ch.name,
+        subtitle: RemoteConfigService.categoryLabel(ch.category ?? 'Live TV'),
         channelId: ch.id,
+        imageUrl: ch.thumbnailUrl,
         channelData: channelData,
         playbackBundle: enriched,
       );
@@ -818,7 +829,9 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
       await _openVideoPlayback(
         url: legacyUrl,
         channelName: ch.name,
+        subtitle: RemoteConfigService.categoryLabel(ch.category ?? 'Live TV'),
         channelId: ch.id,
+        imageUrl: ch.thumbnailUrl,
         channelData: channelData,
         playbackEngineOverride: _playbackEngineFromData(channelData),
       );
@@ -963,6 +976,11 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
                     channelsPremiumOnly: widget.channelsPremiumOnly,
                     onOpenChannel: (ch) => unawaited(_openChannel(ch)),
                     onRequirePremium: openPaymentsTab,
+                    isActive: tab == AppNav.ratiba,
+                    onOpenFootballChannels: () => _viewAllChannels('football'),
+                    onScheduleUpdated: (items) {
+                      if (mounted) setState(() => _schedule = items);
+                    },
                   ),
                   ProfileScreen(
                     bottomPadding: bottomPad,
@@ -1001,6 +1019,10 @@ class CombinedHomeState extends State<CombinedHome> with SingleTickerProviderSta
                     onFinished: () => context.read<AppNav>().setTab(AppNav.home),
                     bottomPad: bottomPad,
                     isActive: tab == AppNav.plans,
+                  ),
+                  RadiosTab(
+                    bottomPad: bottomPad,
+                    isActive: tab == AppNav.radios,
                   ),
                 ],
                     ),

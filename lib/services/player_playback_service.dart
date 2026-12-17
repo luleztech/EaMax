@@ -1,50 +1,69 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/channel_playback.dart';
-import '../models/remote_config_bundle.dart';
-import '../player/core/playback_orchestrator.dart';
-import 'player_engine.dart';
-import 'remote_config_service.dart';
+import '../models/channel_ui.dart';
+import '../player/analytics/playback_analytics.dart';
+import '../player/eamax_playback_source.dart';
+import '../screens/eamax_player_screen.dart';
+import '../services/radio_player_controller.dart';
+import '../widgets/player/eamax_web_player.dart';
 
-/// Opens playback using admin global + per-channel player engine settings.
-/// Delegates to [PlaybackOrchestrator] — the unified playback entry point.
+/// Unified entry point for opening EaMax Player.
 class PlayerPlaybackService {
   PlayerPlaybackService._();
-
-  static final PlaybackOrchestrator _orchestrator = PlaybackOrchestrator.instance;
-
-  static String get activeEngine =>
-      PlayerEngine.normalize(RemoteConfigService.playerConfig.preferredEngine);
 
   static Future<void> open({
     required BuildContext context,
     required String url,
     String? channelName,
+    String? subtitle,
     int? channelId,
+    String? imageUrl,
     Map<String, dynamic>? channelData,
     List<PlaybackStream>? fallbackStreams,
     String? playbackEngineOverride,
-    RemotePlayerConfig? policyOverride,
-    required String Function(Map<String, dynamic>?) extractClearKey,
-    required String Function(Map<String, dynamic>?, String, String) normalizeDrm,
-    required String Function(Map<String, dynamic>?) extractToken,
-    required Map<String, String> Function(Map<String, dynamic>?) extractHeaders,
-    required String Function(Map<String, dynamic>?) extractAudioLanguage,
+    List<ChannelUi> allChannels = const [],
+    bool isPremium = false,
+    bool channelsPremiumOnly = false,
+    VoidCallback? onOpenPayments,
+    EamaxChannelResolver? onResolveChannel,
   }) async {
-    await _orchestrator.open(
-      context: context,
-      url: url,
+    final source = EamaxPlaybackSource.fromRaw(
+      rawUrl: url,
       channelName: channelName,
+      subtitle: subtitle,
       channelId: channelId,
+      imageUrl: imageUrl,
       channelData: channelData,
       fallbackStreams: fallbackStreams,
       playbackEngineOverride: playbackEngineOverride,
-      policyOverride: policyOverride,
-      extractClearKey: extractClearKey,
-      normalizeDrm: normalizeDrm,
-      extractToken: extractToken,
-      extractHeaders: extractHeaders,
-      extractAudioLanguage: extractAudioLanguage,
+    );
+    if (source.url.isEmpty || !context.mounted) return;
+
+    // Pause active live radio so TV audio and radio audio never overlap.
+    unawaited(RadioPlayerController.instance.pauseForExternalPlayback());
+
+    // Start TCP + TLS handshake immediately in parallel with route transition.
+    unawaited(EamaxPlayerController.preconnectNative(source.url));
+
+    if (channelId != null && channelId > 0) {
+      unawaited(PlaybackAnalytics.trackChannelOpen(
+        channelId: channelId,
+        channelName: source.title,
+        engine: source.playerEngine,
+      ));
+    }
+
+    await EamaxPlayerScreen.open(
+      context,
+      source: source,
+      allChannels: allChannels,
+      isPremium: isPremium,
+      channelsPremiumOnly: channelsPremiumOnly,
+      onOpenPayments: onOpenPayments,
+      onResolveChannel: onResolveChannel,
     );
   }
 }

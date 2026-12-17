@@ -5,7 +5,7 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   connectivity_plus
   firebase_core
-  media_kit_video
+  flutter_inappwebview_windows
   share_plus
   url_launcher_windows
 )

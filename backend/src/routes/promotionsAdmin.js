@@ -1,6 +1,16 @@
 const express = require('express');
 const { z } = require('zod');
 const { query } = require('../db');
+const {
+  normalizeOfferKind,
+  normalizeDurationUnit,
+  resolveOfferDuration,
+  durationToMs,
+  durationToApproxMinutes,
+  durationToApproxDays,
+  computeOfferQuota,
+  isCampaignExpired,
+} = require('../services/campaignOfferHelpers');
 
 const router = express.Router();
 
@@ -46,21 +56,55 @@ const promotionBodySchema = z
     backgroundStyle: z
       .enum(['gold', 'dark_glass', 'premium_blue', 'red_alert', 'green_success'])
       .default('dark_glass'),
-    offerAmountTsh: z.number().int().min(100).optional().nullable(),
-    offerPeriodDays: z.number().int().min(1).max(366).optional().nullable(),
-    offerCountdownMinutes: z.number().int().min(1).max(10080).optional().nullable(),
+    offerKind: z.enum(['discount', 'free']).optional().default('discount'),
+    offerOriginalAmountTsh: z.number().int().min(0).optional().nullable(),
+    offerAmountTsh: z.number().int().min(0).optional().nullable(),
+    offerPeriodDays: z.number().int().min(1).max(3660).optional().nullable(),
+    offerDurationValue: z.number().int().min(1).max(100000).optional().nullable(),
+    offerDurationUnit: z
+      .enum(['minutes', 'hours', 'days', 'weeks', 'months'])
+      .optional()
+      .default('days'),
+    offerStayValue: z.number().int().min(1).max(100000).optional().nullable(),
+    offerStayUnit: z
+      .enum(['minutes', 'hours', 'days', 'weeks'])
+      .optional()
+      .nullable(),
+    offerCountdownMinutes: z.number().int().min(0).max(525600).optional().nullable(),
+    offerEndsAt: z.string().optional().nullable(),
+    offerMaxClaims: z.number().int().min(0).max(10000000).optional().nullable(),
   })
   .superRefine((data, ctx) => {
     const type = normalizeType(data.type);
     if (type === 'ofa') {
-      if (!data.offerAmountTsh) {
-        ctx.addIssue({ code: 'custom', message: 'Bei ya ofa inahitajika' });
+      const kind = normalizeOfferKind(data.offerKind);
+      if (kind === 'discount') {
+        if (!data.offerAmountTsh || data.offerAmountTsh < 100) {
+          ctx.addIssue({ code: 'custom', message: 'Bei ya punguzo (TZS) inahitajika (angalau 100)' });
+        }
+        if (
+          data.offerOriginalAmountTsh != null &&
+          data.offerOriginalAmountTsh > 0 &&
+          data.offerAmountTsh != null &&
+          data.offerOriginalAmountTsh <= data.offerAmountTsh
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Bei ya kawaida lazima iwe kubwa kuliko bei ya ofa',
+          });
+        }
       }
-      if (!data.offerPeriodDays) {
-        ctx.addIssue({ code: 'custom', message: 'Muda wa usajili unahitajika (siku)' });
+      const hasDuration =
+        (data.offerDurationValue != null && data.offerDurationValue > 0) ||
+        (data.offerPeriodDays != null && data.offerPeriodDays > 0);
+      if (!hasDuration) {
+        ctx.addIssue({ code: 'custom', message: 'Muda wa kifurushi / ofa unahitajika' });
       }
-      if (!data.offerCountdownMinutes) {
-        ctx.addIssue({ code: 'custom', message: 'Muda wa kuhesabu ofa unahitajika (dakika)' });
+      if (data.offerEndsAt) {
+        const dt = new Date(data.offerEndsAt);
+        if (Number.isNaN(dt.getTime())) {
+          ctx.addIssue({ code: 'custom', message: 'Tarehe ya mwisho wa ofa si sahihi' });
+        }
       }
     }
     if (type === 'picha' && !data.imageUrl?.trim()) {
@@ -68,60 +112,139 @@ const promotionBodySchema = z
     }
   });
 
-const mapRow = (row) => ({
-  id: row.id,
-  title: row.title,
-  description: row.description || '',
-  imageUrl: row.image_url,
-  buttonText: row.button_text || '',
-  buttonUrl: row.button_url,
-  type: normalizeType(row.type),
-  priority: Number(row.priority),
-  isActive: row.is_active === true,
-  showMode: row.show_mode,
-  targetAudience: row.target_audience,
-  targetMaxVersion: row.target_max_version,
-  targetMinVersion: row.target_min_version,
-  backgroundStyle: row.background_style,
-  offerAmountTsh: row.offer_amount_tsh != null ? Number(row.offer_amount_tsh) : null,
-  offerPeriodDays: row.offer_period_days != null ? Number(row.offer_period_days) : null,
-  offerCountdownMinutes:
-    row.offer_countdown_minutes != null ? Number(row.offer_countdown_minutes) : null,
-  offerEndsAt: row.offer_ends_at,
-  viewsCount: Number(row.views_count) || 0,
-  clicksCount: Number(row.clicks_count) || 0,
-  closeCount: Number(row.close_count) || 0,
-  lastViewedAt: row.last_viewed_at,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-});
+const mapRow = (row) => {
+  const type = normalizeType(row.type);
+  const kind = normalizeOfferKind(row.offer_kind);
+  const dur = resolveOfferDuration(row);
+  const quota = computeOfferQuota(row);
+  const expired = type === 'ofa' && isCampaignExpired(row);
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    imageUrl: row.image_url,
+    buttonText: row.button_text || '',
+    buttonUrl: row.button_url,
+    type,
+    priority: Number(row.priority),
+    isActive: row.is_active === true,
+    showMode: row.show_mode,
+    targetAudience: row.target_audience,
+    targetMaxVersion: row.target_max_version,
+    targetMinVersion: row.target_min_version,
+    backgroundStyle: row.background_style,
+    offerKind: kind,
+    offerOriginalAmountTsh:
+      row.offer_original_amount_tsh != null ? Number(row.offer_original_amount_tsh) : null,
+    offerAmountTsh: row.offer_amount_tsh != null ? Number(row.offer_amount_tsh) : null,
+    offerPeriodDays: row.offer_period_days != null ? Number(row.offer_period_days) : dur.value,
+    offerDurationValue: dur.value,
+    offerDurationUnit: dur.unit,
+    offerCountdownMinutes:
+      row.offer_countdown_minutes != null ? Number(row.offer_countdown_minutes) : null,
+    offerEndsAt: row.offer_ends_at ? new Date(row.offer_ends_at).toISOString() : null,
+    offerMaxClaims: quota.maxClaims,
+    offerClaimsCount: quota.claimsCount,
+    offerRemainingClaims: quota.remainingClaims,
+    isExpired: expired,
+    isExhausted: quota.exhausted,
+    viewsCount: Number(row.views_count) || 0,
+    clicksCount: Number(row.clicks_count) || 0,
+    closeCount: Number(row.close_count) || 0,
+    lastViewedAt: row.last_viewed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
 
 function buildInsertValues(data) {
   const type = normalizeType(data.type);
   const targetAudience = type === 'ofa' ? 'free' : data.targetAudience;
+  const offerKind = type === 'ofa' ? normalizeOfferKind(data.offerKind) : 'discount';
+  const durationUnit = normalizeDurationUnit(data.offerDurationUnit || 'days');
+  const durationValue =
+    type === 'ofa'
+      ? Math.max(1, Number(data.offerDurationValue || data.offerPeriodDays || 7))
+      : null;
+  const approxDays =
+    type === 'ofa' && durationValue ? durationToApproxDays(durationValue, durationUnit) : null;
+
+  let offerEndsAt = null;
+  let countdownMins = null;
+  if (type === 'ofa') {
+    if (data.offerStayValue != null && data.offerStayValue > 0 && data.offerStayUnit) {
+      const ms = durationToMs(data.offerStayValue, data.offerStayUnit);
+      offerEndsAt = new Date(Date.now() + ms).toISOString();
+      countdownMins = durationToApproxMinutes(data.offerStayValue, data.offerStayUnit);
+    } else if (data.offerEndsAt && String(data.offerEndsAt).trim()) {
+      const dt = new Date(data.offerEndsAt);
+      if (!Number.isNaN(dt.getTime())) {
+        offerEndsAt = dt.toISOString();
+      }
+    } else if (data.offerCountdownMinutes && data.offerCountdownMinutes > 0) {
+      const mins = Math.floor(Number(data.offerCountdownMinutes));
+      offerEndsAt = new Date(Date.now() + mins * 60 * 1000).toISOString();
+      countdownMins = mins;
+    }
+  }
+
+  const maxClaims =
+    type === 'ofa' && data.offerMaxClaims != null && Number(data.offerMaxClaims) > 0
+      ? Math.floor(Number(data.offerMaxClaims))
+      : null;
+
   return {
     type,
     targetAudience,
-    offerAmountTsh: type === 'ofa' ? data.offerAmountTsh : null,
-    offerPeriodDays: type === 'ofa' ? data.offerPeriodDays : null,
-    offerCountdownMinutes: type === 'ofa' ? data.offerCountdownMinutes : null,
-    offerEndsAt: null,
+    offerKind,
+    offerOriginalAmountTsh:
+      type === 'ofa' && offerKind === 'discount' && data.offerOriginalAmountTsh > 0
+        ? Math.floor(Number(data.offerOriginalAmountTsh))
+        : null,
+    offerAmountTsh:
+      type === 'ofa'
+        ? offerKind === 'free'
+          ? 0
+          : Math.floor(Number(data.offerAmountTsh || 0))
+        : null,
+    offerPeriodDays: approxDays,
+    offerDurationValue: durationValue,
+    offerDurationUnit: durationUnit,
+    offerCountdownMinutes: countdownMins,
+    offerEndsAt,
+    offerMaxClaims: maxClaims,
     buttonText:
       type === 'ofa'
-        ? ''
+        ? data.buttonText?.trim() || (offerKind === 'free' ? 'Daka Ofa Bure' : 'Daka Ofa Sasa')
         : type === 'tangazo'
           ? data.buttonText?.trim() || 'Fungua'
           : data.buttonText?.trim() || '',
   };
 }
 
+/** Auto-deactivate offers that have expired or hit their claim limit so stats stay accurate. */
+async function autoCloseStaleOffers() {
+  await query(`
+    UPDATE promotions
+       SET is_active = FALSE, updated_at = now()
+     WHERE type = 'ofa'
+       AND is_active = TRUE
+       AND (
+         (offer_ends_at IS NOT NULL AND offer_ends_at <= now())
+         OR (offer_max_claims IS NOT NULL AND offer_max_claims > 0 AND COALESCE(offer_claims_count, 0) >= offer_max_claims)
+       )
+  `).catch(() => {});
+}
+
 router.get('/stats', async (req, res, next) => {
   try {
+    await autoCloseStaleOffers();
     const [totals, active, expiredOffers] = await Promise.all([
       query(
         `SELECT
            COALESCE(SUM(views_count), 0)::bigint AS views,
            COALESCE(SUM(clicks_count), 0)::bigint AS clicks,
+           COALESCE(SUM(offer_claims_count), 0)::bigint AS claims,
            COUNT(*)::int AS total
          FROM promotions`,
       ),
@@ -138,6 +261,7 @@ router.get('/stats', async (req, res, next) => {
       totalPromotions: Number(row.total) || 0,
       totalViews: views,
       totalClicks: clicks,
+      totalClaims: Number(row.claims) || 0,
       ctrPercent: views > 0 ? Number(((clicks / views) * 100).toFixed(1)) : 0,
       activePromotions: Number(active.rows[0]?.n) || 0,
       expiredPromotions: Number(expiredOffers.rows[0]?.n) || 0,
@@ -149,8 +273,9 @@ router.get('/stats', async (req, res, next) => {
 
 router.get('/', async (req, res, next) => {
   try {
+    await autoCloseStaleOffers();
     const result = await query(
-      `SELECT * FROM promotions ORDER BY priority ASC, updated_at DESC`,
+      `SELECT * FROM promotions ORDER BY is_active DESC, priority ASC, updated_at DESC`,
     );
     return res.json(result.rows.map(mapRow));
   } catch (err) {
@@ -168,8 +293,13 @@ router.post('/', async (req, res, next) => {
          type, priority, is_active, show_mode,
          target_audience, target_max_version, target_min_version,
          background_style, force_update, min_required_version,
-         offer_amount_tsh, offer_period_days, offer_countdown_minutes, offer_ends_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,NULL,$14,$15,$16,$17)
+         offer_kind, offer_original_amount_tsh, offer_amount_tsh,
+         offer_period_days, offer_duration_value, offer_duration_unit,
+         offer_countdown_minutes, offer_ends_at, offer_max_claims, offer_claims_count
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,NULL,
+         $14,$15,$16,$17,$18,$19,$20,$21,$22,0
+       )
        RETURNING *`,
       [
         data.title,
@@ -185,10 +315,15 @@ router.post('/', async (req, res, next) => {
         data.targetAudience === 'version' ? data.targetMaxVersion || null : null,
         data.targetMinVersion || null,
         data.backgroundStyle,
+        built.offerKind,
+        built.offerOriginalAmountTsh,
         built.offerAmountTsh,
         built.offerPeriodDays,
+        built.offerDurationValue,
+        built.offerDurationUnit,
         built.offerCountdownMinutes,
         built.offerEndsAt,
+        built.offerMaxClaims,
       ],
     );
     return res.status(201).json(mapRow(result.rows[0]));
@@ -212,9 +347,11 @@ router.put('/:id', async (req, res, next) => {
          type = $6, priority = $7, is_active = $8, show_mode = $9,
          target_audience = $10, target_max_version = $11, target_min_version = $12,
          background_style = $13, force_update = FALSE, min_required_version = NULL,
-         offer_amount_tsh = $14, offer_period_days = $15, offer_countdown_minutes = $16,
-         offer_ends_at = $17, updated_at = now()
-       WHERE id = $18 RETURNING *`,
+         offer_kind = $14, offer_original_amount_tsh = $15, offer_amount_tsh = $16,
+         offer_period_days = $17, offer_duration_value = $18, offer_duration_unit = $19,
+         offer_countdown_minutes = $20, offer_ends_at = $21, offer_max_claims = $22,
+         updated_at = now()
+       WHERE id = $23 RETURNING *`,
       [
         data.title,
         data.description || '',
@@ -229,10 +366,15 @@ router.put('/:id', async (req, res, next) => {
         data.targetAudience === 'version' ? data.targetMaxVersion || null : null,
         data.targetMinVersion || null,
         data.backgroundStyle,
+        built.offerKind,
+        built.offerOriginalAmountTsh,
         built.offerAmountTsh,
         built.offerPeriodDays,
+        built.offerDurationValue,
+        built.offerDurationUnit,
         built.offerCountdownMinutes,
         built.offerEndsAt,
+        built.offerMaxClaims,
         id,
       ],
     );

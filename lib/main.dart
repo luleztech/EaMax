@@ -7,15 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 
 import 'app/streaming_app.dart';
 import 'config/app_version.dart';
 import 'firebase_options.dart';
 import 'services/fcm_notifications.dart';
-import 'register_webview_for_web_stub.dart'
-    if (dart.library.html) 'register_webview_for_web.dart';
+import 'services/radio_player_controller.dart';
 import 'theme/app_theme.dart';
 import 'utils/player_orientation.dart';
 import 'utils/system_ui.dart';
@@ -32,7 +30,6 @@ Future<void> main() async {
   }
   await initAppVersion();
   unawaited(TzPaymentConfig.loadLearned());
-  registerWebViewPlatformForWeb();
   if (!kIsWeb) {
     await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -40,16 +37,8 @@ Future<void> main() async {
   final themeController = await ThemeController.load();
   runApp(EamaxApp(themeController: themeController));
   if (!kIsWeb) {
-    // Heavy SDKs after first frame — init on main at launch caused ANRs / “not responding”.
+    // AdMob init does heavy work on the Android main thread (known ANR source).
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future<void>.delayed(const Duration(milliseconds: 1500), () {
-        try {
-          MediaKit.ensureInitialized();
-        } catch (e, st) {
-          debugPrint('MediaKit.ensureInitialized failed: $e\n$st');
-        }
-      });
-      // AdMob init does heavy work on the Android main thread (known ANR source).
       Future<void>.delayed(const Duration(seconds: 3), () async {
         try {
           await MobileAds.instance.initialize();
@@ -58,12 +47,6 @@ Future<void> main() async {
         }
       });
     });
-  } else {
-    try {
-      MediaKit.ensureInitialized();
-    } catch (e, st) {
-      debugPrint('MediaKit.ensureInitialized failed on web: $e\n$st');
-    }
   }
 }
 
@@ -78,6 +61,7 @@ class EamaxApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider.value(value: themeController),
         ChangeNotifierProvider(create: (_) => AppNav()),
+        ChangeNotifierProvider.value(value: RadioPlayerController.instance),
       ],
       child: Consumer<ThemeController>(
         builder: (context, tc, _) {

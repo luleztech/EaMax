@@ -6,7 +6,29 @@ import '../config/app_version.dart';
 import '../models/promotion.dart';
 import 'user_id.dart';
 
-const _cacheTtlMs = 5 * 60 * 1000;
+const _cacheTtlMs = 2 * 60 * 1000;
+
+class OfferClaimResult {
+  const OfferClaimResult({
+    required this.ok,
+    this.claimed = false,
+    this.closed = false,
+    this.alreadyClaimed = false,
+    this.userPayload,
+    this.expiresAt,
+    this.remainingClaims,
+    this.error,
+  });
+
+  final bool ok;
+  final bool claimed;
+  final bool closed;
+  final bool alreadyClaimed;
+  final Map<String, dynamic>? userPayload;
+  final DateTime? expiresAt;
+  final int? remainingClaims;
+  final String? error;
+}
 
 class PromotionService {
   List<Promotion> _cached = [];
@@ -49,6 +71,7 @@ class PromotionService {
           ? (data['promotions'] as List)
               .map((e) => Promotion.fromJson(Map<String, dynamic>.from(e as Map)))
               .where((p) => p.id > 0 && p.title.isNotEmpty)
+              .where((p) => !p.isOfa || p.isOfferStillOpen)
               .toList()
           : <Promotion>[];
 
@@ -61,6 +84,62 @@ class PromotionService {
     }
   }
 
+  /// Atomically claims a FREE channel access offer on the server.
+  Future<OfferClaimResult> claimFreeOffer(int promotionId) async {
+    final uid = await getOrCreateUserId();
+    if (uid == null || uid.isEmpty) {
+      return const OfferClaimResult(
+        ok: false,
+        error: 'Hatukuweza kuthibitisha akaunti yako. Jaribu tena.',
+      );
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final deviceId = prefs.getString('eamax_device_id');
+      final res = await apiRequest(
+        '/api/promotions/$promotionId/claim',
+        method: 'POST',
+        body: {
+          'externalId': uid,
+          if (deviceId != null && deviceId.isNotEmpty) 'deviceId': deviceId,
+        },
+        enableRetries: false,
+        timeout: const Duration(seconds: 18),
+      );
+      if (res is Map) {
+        final m = Map<String, dynamic>.from(res);
+        final userRaw = m['user'];
+        final expRaw = m['expiresAt']?.toString();
+        final rem = (m['remainingClaims'] as num?)?.toInt();
+        invalidateCache();
+        return OfferClaimResult(
+          ok: m['ok'] == true || m['claimed'] == true,
+          claimed: m['claimed'] == true,
+          closed: m['offerClosed'] == true,
+          userPayload: userRaw is Map ? Map<String, dynamic>.from(userRaw) : null,
+          expiresAt: expRaw != null ? DateTime.tryParse(expRaw) : null,
+          remainingClaims: rem,
+        );
+      }
+      return const OfferClaimResult(ok: false, error: 'Jibu halikueleweka. Jaribu tena.');
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '').trim();
+      final lower = msg.toLowerCase();
+      final closed = lower.contains('zimejaa') ||
+          lower.contains('imefungwa') ||
+          lower.contains('umekwisha') ||
+          lower.contains('haipatikani');
+      final already = lower.contains('tayari') || lower.contains('already');
+      if (closed || already) invalidateCache();
+      return OfferClaimResult(
+        ok: false,
+        closed: closed,
+        alreadyClaimed: already,
+        error: msg.isNotEmpty ? msg : 'Imeshindwa kudaka ofa. Jaribu tena.',
+      );
+    }
+  }
+
   Future<List<Promotion>> _filterByShowMode(List<Promotion> list) async {
     final prefs = await SharedPreferences.getInstance();
     final today = DateTime.now().toIso8601String().substring(0, 10);
@@ -69,9 +148,12 @@ class PromotionService {
 
     for (final p in list) {
       if (p.isOfa) {
-        if (_isLocalOfaExpired(prefs, p, now)) continue;
-        final serverEnd = p.offerEndsAt;
-        if (serverEnd != null && !serverEnd.isAfter(now)) continue;
+        if (p.isExhausted) continue;
+        if (p.offerEndsAt != null) {
+          if (!p.offerEndsAt!.isAfter(now)) continue;
+        } else if (_isLocalOfaExpired(prefs, p, now)) {
+          continue;
+        }
       }
 
       if (p.showMode == 'every_launch') {
@@ -102,6 +184,7 @@ class PromotionService {
   }
 
   Future<DateTime?> localOfaEndsAt(Promotion p) async {
+    if (p.offerEndsAt != null) return p.offerEndsAt;
     final prefs = await SharedPreferences.getInstance();
     final endRaw = prefs.getString('promo_ofa_end_${p.id}');
     if (endRaw == null) return null;
@@ -110,7 +193,7 @@ class PromotionService {
 
   Future<void> markShown(Promotion p) async {
     final prefs = await SharedPreferences.getInstance();
-    if (p.isOfa) {
+    if (p.isOfa && p.offerEndsAt == null) {
       final mins = p.offerCountdownMinutes ?? 0;
       if (mins > 0 && prefs.getString('promo_ofa_end_${p.id}') == null) {
         final ends = DateTime.now().add(Duration(minutes: mins));
@@ -148,7 +231,6 @@ class PromotionService {
       await apiRequest('/api/promotions/$id/close', method: 'POST', body: {'externalId': uid});
     } catch (_) {}
   }
-
 }
 
 final promotionService = PromotionService();

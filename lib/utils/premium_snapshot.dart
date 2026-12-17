@@ -5,10 +5,9 @@ class PremiumSnapshot {
   final bool isPremium;
   final DateTime? expiresAt;
 
-  /// Prefer the server premium flag; only use expiry to extend or revoke with skew tolerance.
-  ///
-  /// Previously expiry alone overrode `apiPremium`, so a slightly skewed device clock
-  /// could leave paid users locked right after a successful grant.
+  /// Expiry date is authoritative; tolerates slight device clock skew only while
+  /// the server still confirms `apiPremium == true`, and revokes cleanly once
+  /// both server and expiry time agree the subscription has ended.
   static bool resolveActive({
     required bool blocked,
     required bool apiPremium,
@@ -17,18 +16,17 @@ class PremiumSnapshot {
   }) {
     if (blocked) return false;
     final clock = now ?? DateTime.now();
-    // Allow small clock skew so a just-granted expiry is not treated as already expired.
+    // Allow small clock skew only when server still says active.
     const skew = Duration(minutes: 15);
 
     if (expiresAt != null) {
-      if (expiresAt.isAfter(clock.subtract(skew))) {
-        // Expiry still in the future (or within skew) → active.
-        // Also trust apiPremium if both agree / server says premium.
+      if (expiresAt.isAfter(clock)) {
         return true;
       }
-      // Expiry clearly in the past — only active if API still insists premium
-      // (rare repair window) within a short grace after parse issues.
-      return apiPremium && expiresAt.isAfter(clock.subtract(const Duration(hours: 1)));
+      if (apiPremium && expiresAt.isAfter(clock.subtract(skew))) {
+        return true;
+      }
+      return false;
     }
 
     return apiPremium;

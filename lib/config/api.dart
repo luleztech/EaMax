@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../interceptors/app_update_interceptor.dart';
 import '../models/api_exceptions.dart';
 import '../models/channel_playback.dart';
+import '../models/radio_station.dart';
 import '../services/live_football_service.dart';
 import '../utils/tz_payment_config.dart';
 import 'app_version.dart';
@@ -594,10 +595,38 @@ class NotificationsApi {
   }
 }
 
+class RadiosApi {
+  /// Fetches all free Tanzania FM & online radios from `/api/radios`.
+  Future<List<RadioStation>> getStations({bool forceRefresh = false}) async {
+    final q = forceRefresh ? '?refresh=true' : '';
+    final data = await apiRequest(
+      '/api/radios$q',
+      enableRetries: false,
+      timeout: const Duration(seconds: 15),
+    );
+    final rawList = data is Map ? data['stations'] : (data is List ? data : null);
+    if (rawList is! List) return const [];
+    final stations = <RadioStation>[];
+    for (var i = 0; i < rawList.length; i++) {
+      if (rawList[i] is Map) {
+        final st = RadioStation.fromJson(
+          Map<String, dynamic>.from(rawList[i] as Map),
+          fallbackRank: i + 1,
+        );
+        if (st.id.isNotEmpty && st.streamUrl.isNotEmpty) {
+          stations.add(st);
+        }
+      }
+    }
+    return stations;
+  }
+}
+
 final userApi = UserApi();
 final channelsApi = ChannelsApi();
 final settingsApi = SettingsApi();
 final matchesApi = MatchesApi();
 final scheduleApi = ScheduleApi();
+final radiosApi = RadiosApi();
 final paymentsApi = PaymentsApi();
 final notificationsApi = NotificationsApi();

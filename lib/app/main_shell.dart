@@ -7,10 +7,11 @@ import '../theme/app_theme.dart';
 import '../theme/app_typography.dart';
 import '../config/payment_helpers.dart';
 import '../services/remote_config_service.dart';
+import '../widgets/radio_player_widgets.dart';
 import '../widgets/template_ui.dart';
 import 'combined_home.dart';
 
-/// Template shell: Home / Channels / (Ratiba) / Plans / Mtumiaji.
+/// Template shell: Home / Channels / Radios / (Ratiba) / Plans / Mtumiaji.
 class MainShell extends StatelessWidget {
   const MainShell({
     super.key,
@@ -52,6 +53,7 @@ class MainShell extends StatelessWidget {
     final items = [
       (AppNav.home, 'Home', TplIconName.home),
       (AppNav.channels, 'Channels', TplIconName.tv),
+      (AppNav.radios, 'Radios', TplIconName.radio),
       if (RemoteConfigService.ratibaTabEnabled) (AppNav.ratiba, 'Ratiba', TplIconName.calendar),
       if (RemoteConfigService.paymentsEnabled) (AppNav.plans, 'Malipo', TplIconName.card),
       (AppNav.profile, 'Mtumiaji', TplIconName.user),
@@ -87,34 +89,41 @@ class MainShell extends StatelessWidget {
             ),
         ],
       ),
-      bottomNavigationBar: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Tpl.slate950.withValues(alpha: 0.95),
-              border: Border(top: BorderSide(color: Tpl.hairline(0.06))),
-            ),
-            padding: EdgeInsets.fromLTRB(
-              12,
-              8,
-              12,
-              MediaQuery.paddingOf(context).bottom.clamp(12.0, double.infinity),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                for (final item in items)
-                  _TabButton(
-                    label: item.$2,
-                    icon: item.$3,
-                    selected: nav.currentTab == item.$1,
-                    onTap: () => context.read<AppNav>().setTab(item.$1),
-                  ),
-              ],
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const RadioMiniPlayer(),
+          ClipRect(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Tpl.slate950.withValues(alpha: 0.95),
+                  border: Border(top: BorderSide(color: Tpl.hairline(0.06))),
+                ),
+                padding: EdgeInsets.fromLTRB(
+                  items.length >= 6 ? 6 : 12,
+                  8,
+                  items.length >= 6 ? 6 : 12,
+                  MediaQuery.paddingOf(context).bottom.clamp(12.0, double.infinity),
+                ),
+                child: Row(
+                  children: [
+                    for (final item in items)
+                      Expanded(
+                        child: _TabButton(
+                          label: item.$2,
+                          icon: item.$3,
+                          selected: nav.currentTab == item.$1,
+                          onTap: () => context.read<AppNav>().setTab(item.$1),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -140,8 +149,7 @@ class _TabButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        constraints: const BoxConstraints(minWidth: 64),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
         child: Stack(
           clipBehavior: Clip.none,
           alignment: Alignment.topCenter,
@@ -151,7 +159,14 @@ class _TabButton extends StatelessWidget {
               children: [
                 TplIcon(icon, color: color),
                 const SizedBox(height: 6),
-                Text(label, style: manrope(10, weight: FontWeight.w700, color: color)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: manrope(10, weight: FontWeight.w700, color: color),
+                  ),
+                ),
               ],
             ),
             Positioned(

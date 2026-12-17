@@ -350,15 +350,15 @@ router.post('/subscriptions/remind-expired', async (req, res, next) => {
   }
 });
 
-// Admin: add premium time + unlock all channels (stacks on existing active expiry).
+// Admin: add premium time + unlock all channels (strictly stacks on existing active expiry).
 router.post('/users/:id/special-access', async (req, res, next) => {
   try {
     const paramsSchema = z.object({
       id: z.coerce.number().int().positive(),
     });
     const bodySchema = z.object({
-      duration: z.coerce.number().int().positive().max(10000),
-      unit: z.enum(['hours', 'days', 'weeks', 'months']),
+      duration: z.coerce.number().int().positive().max(43200),
+      unit: z.enum(['minutes', 'hours', 'days', 'weeks', 'months']),
     });
 
     const { id: userId } = paramsSchema.parse(req.params);
@@ -371,16 +371,6 @@ router.post('/users/:id/special-access', async (req, res, next) => {
       return res.status(400).json({ error: intervalErr.message || 'Invalid duration' });
     }
 
-    const beforeRes = await query(
-      `SELECT id, external_id, is_premium, premium_expires_at, blocked
-         FROM users WHERE id = $1 LIMIT 1`,
-      [userId],
-    );
-    if (beforeRes.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    const before = beforeRes.rows[0];
-
     let row;
     const client = await pool.connect();
     try {
@@ -389,6 +379,9 @@ router.post('/users/:id/special-access', async (req, res, next) => {
       await client.query('COMMIT');
     } catch (grantErr) {
       await client.query('ROLLBACK').catch(() => {});
+      if (/not found/i.test(String(grantErr?.message || ''))) {
+        return res.status(404).json({ error: 'User not found' });
+      }
       console.error('[Admin] special-access grant failed:', grantErr?.message || grantErr);
       return res.status(500).json({
         error: 'Failed to grant premium access',
@@ -405,6 +398,17 @@ router.post('/users/:id/special-access', async (req, res, next) => {
 
     const snapshot = (await fetchUserPremiumSnapshotByUserId(userId)) || row;
     const premium = buildPremiumPayload(snapshot);
+    const stacked = row.stacked === true;
+    const expiresBefore = row.expiresBefore ? new Date(row.expiresBefore).toISOString() : null;
+    const expiresAfterRaw = snapshot.premium_expires_at || row.premium_expires_at;
+    const expiresAfter = expiresAfterRaw ? new Date(expiresAfterRaw).toISOString() : null;
+    const nowMs = Date.now();
+    const remainingSecondsBefore = expiresBefore
+      ? Math.max(0, Math.floor((new Date(expiresBefore).getTime() - nowMs) / 1000))
+      : 0;
+    const remainingSecondsAfter = expiresAfter
+      ? Math.max(0, Math.floor((new Date(expiresAfter).getTime() - nowMs) / 1000))
+      : 0;
 
     // Push + realtime (best-effort)
     try {
@@ -415,10 +419,13 @@ router.post('/users/:id/special-access', async (req, res, next) => {
       if (fcmToken) {
         await sendPushNotification(
           fcmToken,
-          'Access Granted!',
-          'Admin has granted you premium access. Enjoy all channels!',
+          stacked ? 'Muda wa Premium Umeongezwa!' : 'Access Granted!',
+          stacked
+            ? `Umeongezewa +${duration} ${unit} juu ya muda wako wa Premium. Furahia chaneli zote!`
+            : `Admin has granted you +${duration} ${unit} premium access. Enjoy all channels!`,
           {
             type: 'admin_access_granted',
+            stacked: String(stacked),
             isPremium: String(!!premium.isPremium),
             is_premium: String(!!premium.is_premium),
             premiumExpiresAt: premium.premiumExpiresAt || '',
@@ -439,19 +446,23 @@ router.post('/users/:id/special-access', async (req, res, next) => {
       console.error('[Admin] Failed to send notifications:', notifErr.message);
     }
 
-    const expiresAfter = snapshot.premium_expires_at || row.premium_expires_at;
     return res.json({
       id: row.id,
       external_id: row.external_id,
       is_premium: premium.is_premium,
       premium_expires_at: expiresAfter,
       ...premium,
+      stacked,
       addedDuration: duration,
       addedUnit: unit,
       planInterval,
-      expiresBefore: before.premium_expires_at,
+      expiresBefore,
       expiresAfter,
-      message: `Added ${duration} ${unit}. Premium active until ${expiresAfter}`,
+      remainingSecondsBefore,
+      remainingSecondsAfter,
+      message: stacked
+        ? `Extended by +${duration} ${unit}. Premium active until ${expiresAfter}`
+        : `Added ${duration} ${unit}. Premium active until ${expiresAfter}`,
     });
   } catch (err) {
     if (err.name === 'ZodError') {
@@ -537,15 +548,35 @@ const handleChannelsReorder = async (req, res, next) => {
 
     let globalIds;
     if (section) {
-      const sections = buildChannelSections(rows);
-      if (section === 'bure') {
-        sections.free = channelIds.filter((id) => knownIds.has(id));
-      } else if (sections.cats[section] !== undefined) {
-        sections.cats[section] = channelIds.filter((id) => knownIds.has(id));
-      } else {
-        return res.status(400).json({ error: 'Unknown section' });
-      }
-      globalIds = flattenChannelSections(sections);
+      // Preserve global slot positions from "All" while reordering only the target section's slots
+      const orderOf = (r) => {
+        const v = r.sort_order;
+        return v === null || v === undefined || Number.isNaN(Number(v)) ? Number(r.id) : Number(v);
+      };
+      const sortedRows = [...rows].sort((a, b) => orderOf(a) - orderOf(b) || Number(a.id) - Number(b.id));
+      const inSection = (r) => {
+        if (section === 'bure') return r.unlock_to_free === true;
+        if (r.unlock_to_free === true) return false;
+        return String(r.category || 'football').toLowerCase() === section;
+      };
+      const reorderedSectionIds = channelIds.filter((id) => knownIds.has(id));
+      const slots = [];
+      sortedRows.forEach((r, idx) => {
+        if (inSection(r)) slots.push(idx);
+      });
+      // Append any section members omitted from payload at the end of the section
+      const reorderedSet = new Set(reorderedSectionIds);
+      sortedRows.forEach((r) => {
+        if (inSection(r) && !reorderedSet.has(r.id)) {
+          reorderedSectionIds.push(r.id);
+        }
+      });
+      globalIds = sortedRows.map((r) => r.id);
+      slots.forEach((slotIdx, i) => {
+        if (i < reorderedSectionIds.length) {
+          globalIds[slotIdx] = reorderedSectionIds[i];
+        }
+      });
     } else {
       globalIds = channelIds.filter((id) => knownIds.has(id));
     }
@@ -568,6 +599,7 @@ const handleChannelsReorder = async (req, res, next) => {
       client.release();
     }
 
+    pushConfigRefresh();
     return res.json({ ok: true, count: globalIds.length, section: section || 'all' });
   } catch (err) {
     return next(err);

@@ -27,6 +27,7 @@ const carouselRouter = require('./routes/carousel');
 const paymentsRouter = require('./routes/payments');
 const matchesRouter = require('./routes/matches');
 const scheduleRouter = require('./routes/schedule');
+const radiosRouter = require('./routes/radios');
 const promotionsRouter = require('./routes/promotions');
 const dashboardRouter = require('./routes/dashboard');
 const partnerRouter = require('./routes/partner');
@@ -94,6 +95,7 @@ app.use('/api/carousel', catalogLimiter);
 app.use('/api/settings', catalogLimiter);
 app.use('/api/matches', catalogLimiter);
 app.use('/api/schedule', catalogLimiter);
+app.use('/api/radios', catalogLimiter);
 app.use('/api/promotions', catalogLimiter);
 app.use('/api/users', userLimiter);
 app.use('/api/', generalLimiter);
@@ -404,6 +406,28 @@ query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_amount_tsh INTEGER`
 query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_period_days INTEGER`).catch(() => {});
 query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_countdown_minutes INTEGER`).catch(() => {});
 query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_ends_at TIMESTAMPTZ`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_kind VARCHAR(24) NOT NULL DEFAULT 'discount'`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_original_amount_tsh INTEGER`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_duration_value INTEGER`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_duration_unit VARCHAR(16) NOT NULL DEFAULT 'days'`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_max_claims INTEGER`).catch(() => {});
+query(`ALTER TABLE promotions ADD COLUMN IF NOT EXISTS offer_claims_count INTEGER NOT NULL DEFAULT 0`).catch(() => {});
+query(
+  `CREATE TABLE IF NOT EXISTS promotion_claims (
+     id SERIAL PRIMARY KEY,
+     promotion_id INTEGER NOT NULL REFERENCES promotions(id) ON DELETE CASCADE,
+     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+     external_id VARCHAR(64) NOT NULL,
+     device_id TEXT,
+     claim_kind VARCHAR(24) NOT NULL DEFAULT 'free',
+     payment_id INTEGER,
+     granted_interval TEXT,
+     expires_at TIMESTAMPTZ,
+     claimed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (promotion_id, external_id)
+   )`
+).catch(() => {});
+query(`CREATE INDEX IF NOT EXISTS idx_promotion_claims_promo_id ON promotion_claims (promotion_id)`).catch(() => {});
 query(
   `CREATE TABLE IF NOT EXISTS promotion_events (
      id SERIAL PRIMARY KEY,
@@ -468,6 +492,7 @@ app.use('/api/carousel', carouselRouter);
 app.use('/api/payments', paymentsRouter);
 app.use('/api/matches', matchesRouter);
 app.use('/api/schedule', scheduleRouter);
+app.use('/api/radios', radiosRouter);
 app.use('/api/promotions', promotionsRouter);
 
 // Admin API (for EaAdmin)

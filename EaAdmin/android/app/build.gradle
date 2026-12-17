@@ -50,10 +50,14 @@ react {
     //   The list of flags to pass to the Hermes compiler. By default is "-O", "-output-source-map"
     // hermesFlags = ["-O", "-output-source-map"]
     //
-    //   Windows: RN 0.84's hermes-compiler npm package ships no hermesc.exe. Point HERMESC_PATH at a
-    //   compiler (or a pass-through shim that emits plain JS) to make `assembleRelease` work there.
+    //   Windows: RN 0.84's hermes-compiler npm package ships no hermesc.exe. Use HERMESC_PATH if set,
+    //   or automatically fall back to android/hermesc-win.cmd (pass-through plain JS bundle for Hermes).
     if (System.getenv("HERMESC_PATH")) {
         hermesCommand = System.getenv("HERMESC_PATH")
+        hermesFlags = []
+    } else if (System.getProperty("os.name").toLowerCase().contains("win") &&
+            !file("../../node_modules/hermes-compiler/hermesc/win64-bin/hermesc.exe").exists()) {
+        hermesCommand = file("../hermesc-win.cmd").absolutePath
         hermesFlags = []
     }
 

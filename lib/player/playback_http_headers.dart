@@ -1,27 +1,68 @@
 import './cdn_token_headers.dart';
-import '../services/remote_config_service.dart';
 import '../models/remote_config_bundle.dart';
-import 'stream_url_utils.dart';
+import '../services/remote_config_service.dart';
 
-const _chromeMobileUa =
-    'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+const playbackChromeUserAgent =
+    'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36';
 
 String _pageUserAgent() {
-  final ua = RemoteConfigService.playerConfig.gatewayPolicy.pageUserAgent
-      .trim();
-  return ua.isNotEmpty ? ua : _chromeMobileUa;
+  final ua = RemoteConfigService.playerConfig.gatewayPolicy.pageUserAgent.trim();
+  return ua.isNotEmpty ? ua : playbackChromeUserAgent;
 }
 
-String _appPackageHeader() {
-  final pkg = RemoteConfigService.playerConfig.gatewayPolicy.appPackageHeader
-      .trim();
-  // Never advertise this app's own id — embed hosts only recognise the Washa package.
+/// Configured gateway package header for third-party embed hosts.
+String playbackAppPackageMarker() {
+  final pkg = RemoteConfigService.playerConfig.gatewayPolicy.appPackageHeader.trim();
   if (pkg.isEmpty || pkg.toLowerCase().contains('eamax')) return 'com.washatv';
   return pkg;
 }
 
-/// Direct HLS/DASH/file URLs. Browser page headers (`Origin`, `Sec-Fetch-Dest: document`)
-/// make these servers answer 403. Token CDNs and `.php` gateways still need those headers.
+final _iptvPortPath = RegExp(
+  r'^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/',
+  caseSensitive: false,
+);
+final _iptvPortTriple = RegExp(
+  r'^https?://[^/]+:\d{2,5}/[^/]+/[^/]+/[^/?#]+$',
+  caseSensitive: false,
+);
+final _iptvHostPath = RegExp(
+  r'^https?://[^/]+/(live|stream|play|hls|iptv|channel|ch)/[^/?#]+',
+  caseSensitive: false,
+);
+
+/// True when the URL has a clear media extension, IPTV path, or stream hint.
+bool hasMediaSignature(String rawUrl) {
+  final u = rawUrl.trim();
+  if (u.isEmpty) return false;
+  final uri = Uri.tryParse(u);
+  final path = (uri?.path ?? u).toLowerCase();
+  if (path.endsWith('.m3u8') ||
+      path.endsWith('.m3u') ||
+      path.endsWith('.mpd') ||
+      path.endsWith('.mp4') ||
+      path.endsWith('.m4v') ||
+      path.endsWith('.ts') ||
+      path.endsWith('.mkv') ||
+      path.endsWith('.webm') ||
+      path.endsWith('.aac') ||
+      path.endsWith('.mp3')) {
+    return true;
+  }
+  final lower = u.toLowerCase();
+  if (lower.contains('.m3u8') ||
+      lower.contains('.mpd') ||
+      lower.contains('format=m3u8') ||
+      lower.contains('format=mp4') ||
+      lower.contains('type=hls') ||
+      lower.contains('type=dash')) {
+    return true;
+  }
+  return _isLikelyIptvLiveUrl(u);
+}
+
+/// Direct HLS/DASH/file URLs and plain HTTP streams.
+/// Browser page headers (`Origin`, `Sec-Fetch-Dest: document`) make these
+/// servers answer 403. Token CDNs and `.php` gateways still need those headers.
 bool isDirectMediaUrl(String rawUrl) {
   final u = rawUrl.trim();
   if (u.isEmpty) return false;
@@ -32,8 +73,24 @@ bool isDirectMediaUrl(String rawUrl) {
   final scheme = uri.scheme.toLowerCase();
   if (scheme != 'http' && scheme != 'https') return false;
   if (hasMediaSignature(u)) return true;
-  // Plain HTTP IPTV endpoints often have no extension or a non-standard path.
   return scheme == 'http' && !_isDocumentPath(uri.path.toLowerCase());
+}
+
+/// HTML / PHP / embed pages stay in the WebView unless resolved to a direct stream.
+bool isGatewayPlaybackUrl(String rawUrl) {
+  final u = rawUrl.trim();
+  if (u.isEmpty) return false;
+  if (CdnTokenHeaders.isTokenizedCdnUrl(u) || isDirectMediaUrl(u)) return false;
+  final lower = u.toLowerCase();
+  if (lower.contains('.php') ||
+      lower.contains('.html') ||
+      lower.contains('.htm') ||
+      lower.contains('/embed/') ||
+      lower.contains('/player/')) {
+    return true;
+  }
+  final uri = Uri.tryParse(u);
+  return uri != null && uri.scheme == 'https';
 }
 
 bool _isDocumentPath(String path) {
@@ -45,8 +102,15 @@ bool _isDocumentPath(String path) {
       path.endsWith('.jsp');
 }
 
+bool _isLikelyIptvLiveUrl(String url) {
+  final base = url.split('#').first;
+  return _iptvPortPath.hasMatch(base) ||
+      _iptvPortTriple.hasMatch(base) ||
+      _iptvHostPath.hasMatch(base);
+}
+
 /// CDNs / `.php` gateways often reject players without browser-like headers.
-/// Tokenized Azam/Nagra URLs (`tok_<jwt>`) require Referer/Origin from the JWT `url` field.
+/// Tokenized CDN URLs (`tok_<jwt>`) require Referer/Origin from the JWT `url` field.
 /// Direct media avoids browser-navigation headers, but honors explicit API/admin headers.
 Map<String, String> playbackHttpHeaders(
   String rawUrl, {
@@ -63,8 +127,7 @@ Map<String, String> playbackHttpHeaders(
   if (!parsed.hasScheme || !parsed.hasAuthority) return const {};
   if (parsed.scheme != 'http' && parsed.scheme != 'https') return const {};
 
-  final policy =
-      gatewayPolicy ?? RemoteConfigService.playerConfig.gatewayPolicy;
+  final policy = gatewayPolicy ?? RemoteConfigService.playerConfig.gatewayPolicy;
   if (isDirectMediaUrl(u)) {
     return {
       'User-Agent': _pageUserAgent(),
@@ -76,11 +139,9 @@ Map<String, String> playbackHttpHeaders(
 
   final cdnOrigin = '${parsed.scheme}://${parsed.authority}';
   final tokenHeaders = CdnTokenHeaders.refererOriginForUrl(u);
-  final referer =
-      tokenHeaders?['referer'] ??
+  final referer = tokenHeaders?['referer'] ??
       (policy.referer.isNotEmpty ? policy.referer : '$cdnOrigin/');
-  final origin =
-      tokenHeaders?['origin'] ??
+  final origin = tokenHeaders?['origin'] ??
       (policy.origin.isNotEmpty ? policy.origin : cdnOrigin);
 
   final headers = <String, String>{
@@ -99,7 +160,7 @@ Map<String, String> playbackHttpHeaders(
   };
   final lower = u.toLowerCase();
   if (_isGatewayPage(lower)) {
-    final package = _appPackageHeader();
+    final package = playbackAppPackageMarker();
     headers['X-Requested-With'] = package;
     headers['x-package-id'] = package;
     headers['x-app-package'] = package;
@@ -108,7 +169,7 @@ Map<String, String> playbackHttpHeaders(
   return headers;
 }
 
-/// Merges API-provided headers over URL-derived defaults (playback API wins).
+/// Merges API-provided headers over URL-derived defaults (explicit API headers win).
 Map<String, String> mergePlaybackHeaders(
   String streamUrl, [
   Map<String, dynamic>? fromApi,
@@ -133,7 +194,7 @@ Map<String, String> mergePlaybackHeaders(
   final direct = isDirectMediaUrl(streamUrl);
   final gatewayPage = _isGatewayPage(streamUrl.toLowerCase());
   if (gatewayPage) {
-    final package = _appPackageHeader();
+    final package = playbackAppPackageMarker();
     put('X-Requested-With', package);
     put('x-package-id', package);
     put('x-app-package', package);
@@ -151,11 +212,10 @@ Map<String, String> mergePlaybackHeaders(
     );
     final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
     final isBareIp = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(host);
-    // Preserve explicit page headers for bare-IP IPTV; remove same-host defaults from named CDNs.
     if (host.isNotEmpty && !isBareIp) {
       final apiHeaderNames =
           fromApi?.keys.map((key) => key.trim().toLowerCase()).toSet() ??
-          const <String>{};
+              const <String>{};
       final origin = merged['Origin'];
       final referer = merged['Referer'];
       if (!apiHeaderNames.contains('origin') &&

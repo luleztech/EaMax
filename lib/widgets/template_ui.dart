@@ -8,7 +8,7 @@ import 'pro_shimmer.dart';
 import 'safe_network_image.dart';
 
 /// Stroke icons drawn from the Figma template's 24×24 SVG paths.
-enum TplIconName { home, tv, card, user, play, search, chevron, check, close, bell, calendar, star, lock, chat, logout }
+enum TplIconName { home, tv, radio, card, user, play, search, chevron, check, close, bell, calendar, star, lock, chat, logout }
 
 class TplIcon extends StatelessWidget {
   const TplIcon(this.name, {super.key, this.size = 20, this.color});
@@ -66,6 +66,16 @@ class _TplIconPainter extends CustomPainter {
           ..lineTo(15, 2)
           ..moveTo(8, 22)
           ..lineTo(16, 22);
+      case TplIconName.radio:
+        path
+          ..addRRect(RRect.fromLTRBR(3, 8, 21, 20, const Radius.circular(3)))
+          ..moveTo(6, 8)
+          ..lineTo(17, 3)
+          ..addOval(Rect.fromCircle(center: const Offset(8.5, 14), radius: 2.5))
+          ..moveTo(14, 12)
+          ..lineTo(18, 12)
+          ..moveTo(14, 16)
+          ..lineTo(18, 16);
       case TplIconName.card:
         path
           ..addRRect(RRect.fromLTRBR(3, 5, 21, 19, const Radius.circular(3)))

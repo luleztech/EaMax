@@ -7,16 +7,18 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
 /**
- * Live MPEG-TS timestamps sometimes jump by several seconds and then come back.
- * [androidx.media3.exoplayer.audio.DefaultAudioSink] treats a jump over 200ms as a
- * discontinuity: it drains the track and moves the clock, and the video decoder
- * then drops frames to catch up. That is the scratch.
+ * Live MPEG-TS / HLS / DASH timestamps occasionally jump by >200ms and snap back.
+ * [DefaultAudioSink] treats any jump over 200ms as a discontinuity: it drains the
+ * AudioTrack and resets the playback clock, forcing the video decoder to drop frames
+ * to catch up — which users hear and see as an audio/video scratch.
  *
- * Buffers are fed with a continuous timestamp instead, so the clock never jumps.
+ * This wrapper feeds buffers with a continuous presentation timestamp across transient
+ * jumps so the audio clock never snaps or clicks, while real seeks still re-base via [flush].
  */
 @UnstableApi
 class DiscontinuityTolerantAudioSink(
@@ -51,8 +53,7 @@ class DiscontinuityTolerantAudioSink(
         } else {
             0
         }
-        // HTTP MPEG-TS often passes AAC/AC3 straight through. Those buffers have
-        // no PCM frame size, so the clock still has to advance or the jump leaks.
+        // Raw HTTP MPEG-TS often passes AAC/AC3 straight through without PCM decoding.
         samplesPerAccessUnit = when (inputFormat.sampleMimeType) {
             MimeTypes.AUDIO_AAC -> 1024
             MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_AC4 -> 1536
@@ -74,8 +75,8 @@ class DiscontinuityTolerantAudioSink(
     }
 
     override fun handleDiscontinuity() {
-        // Not a seek. flush() already re-bases the clock after a real seek.
-        // Forwarding this drains queued audio and clicks.
+        // Real seeks already call flush() to re-base the clock.
+        // Forwarding live-stream discontinuities drains queued PCM and causes clicks.
     }
 
     override fun handleBuffer(
@@ -107,7 +108,7 @@ class DiscontinuityTolerantAudioSink(
         }
         if (!holdingClock) {
             holdingClock = true
-            Log.i(TAG, "Holding audio clock across a ${delta / 1000}ms timestamp jump")
+            Log.i(TAG, "Holding audio clock across ${delta / 1000}ms timestamp jump")
         }
         return expected
     }
@@ -144,9 +145,48 @@ class DiscontinuityTolerantAudioSink(
     }
 
     private companion object {
-        const val TAG = "EaMaxAudio"
+        const val TAG = "EamaxAudio"
         const val UNLATCHED = Long.MIN_VALUE
-        /** Same threshold DefaultAudioSink uses before it drains and resyncs. */
+        /** Same 200ms threshold DefaultAudioSink uses before draining and resyncing. */
         const val MAX_GAP_US = 200_000L
+    }
+}
+
+/**
+ * Provides a generous AudioTrack PCM buffer cushion (~2.0s) so short CPU/GC/network
+ * hiccups never underrun the AudioTrack ("disabled due to previous underrun" → audible scratch),
+ * while capping buffer size safely for low-memory devices.
+ */
+@UnstableApi
+internal object SteadyAudioBufferSizeProvider : DefaultAudioSink.AudioTrackBufferSizeProvider {
+    private const val CUSHION_MS = 2_500L
+    private const val MAX_CUSHION_BYTES = 768 * 1024
+
+    override fun getBufferSizeInBytes(
+        minBufferSizeInBytes: Int,
+        encoding: Int,
+        outputMode: Int,
+        pcmFrameSize: Int,
+        sampleRate: Int,
+        bitrate: Int,
+        maxAudioTrackPlaybackSpeed: Double,
+    ): Int {
+        val recommended = DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT.getBufferSizeInBytes(
+            minBufferSizeInBytes,
+            encoding,
+            outputMode,
+            pcmFrameSize,
+            sampleRate,
+            bitrate,
+            maxAudioTrackPlaybackSpeed,
+        )
+        val rawCushion = if (pcmFrameSize > 0 && sampleRate > 0) {
+            (sampleRate.toLong() * pcmFrameSize * CUSHION_MS / 1_000L).toInt()
+        } else {
+            minBufferSizeInBytes
+        }
+        val safeCap = maxOf(minBufferSizeInBytes * 8, MAX_CUSHION_BYTES)
+        val cushion = rawCushion.coerceAtMost(safeCap)
+        return maxOf(recommended, cushion, minBufferSizeInBytes)
     }
 }

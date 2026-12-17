@@ -12,25 +12,65 @@ import {
   Switch,
   Alert,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { adminPromotionsAPI } from '../../config/api';
 
 const PRIORITY_LABELS = { 1: 'Critical', 2: 'High', 3: 'Medium', 4: 'Low' };
 
 const TYPES = [
+  { id: 'ofa', label: 'Ofa (Free / Discount)', icon: 'tag-heart-outline', color: '#a3e635' },
   { id: 'picha', label: 'Picha', icon: 'image-outline', color: '#60a5fa' },
   { id: 'ujumbe', label: 'Ujumbe', icon: 'message-text-outline', color: '#a78bfa' },
   { id: 'tangazo', label: 'Tangazo', icon: 'bullhorn-outline', color: '#fbbf24' },
-  { id: 'ofa', label: 'Ofa', icon: 'tag-heart-outline', color: '#34d399' },
 ];
 
-const STYLES = [
-  { id: 'dark_glass', label: 'Dark Glass' },
-  { id: 'gold', label: 'Gold' },
-  { id: 'premium_blue', label: 'Premium Blue' },
-  { id: 'red_alert', label: 'Red Alert' },
-  { id: 'green_success', label: 'Green' },
+const OFFER_KINDS = [
+  {
+    id: 'discount',
+    label: 'Punguzo',
+    sub: 'Badala ya bei ya zamani lipa bei ya ofa',
+    icon: 'sale',
+    color: '#a3e635',
+  },
+  {
+    id: 'free',
+    label: 'Chaneli Bure',
+    sub: 'Mtumiaji adake atazame bure',
+    icon: 'gift-outline',
+    color: '#34d399',
+  },
+];
+
+const ACCESS_DURATION_UNITS = [
+  { id: 'minutes', label: 'Dakika' },
+  { id: 'hours', label: 'Masaa' },
+  { id: 'days', label: 'Siku' },
+  { id: 'weeks', label: 'Wiki' },
+  { id: 'months', label: 'Miezi' },
+];
+
+const STAY_UNITS = [
+  { id: 'minutes', label: 'Dakika' },
+  { id: 'hours', label: 'Masaa' },
+  { id: 'days', label: 'Siku' },
+  { id: 'weeks', label: 'Wiki' },
+];
+
+const STAY_PRESETS = [
+  { label: 'Dak 40', value: '40', unit: 'minutes' },
+  { label: 'Saa 2', value: '2', unit: 'hours' },
+  { label: 'Saa 6', value: '6', unit: 'hours' },
+  { label: 'Siku 1', value: '1', unit: 'days' },
+  { label: 'Siku 3', value: '3', unit: 'days' },
+  { label: 'Wiki 1', value: '1', unit: 'weeks' },
+];
+
+const QUOTA_PRESETS = [
+  { label: '50', value: '50' },
+  { label: '100', value: '100' },
+  { label: '200', value: '200' },
+  { label: '500', value: '500' },
+  { label: 'Bila kikomo', value: '' },
 ];
 
 const SHOW_MODES = [
@@ -41,7 +81,7 @@ const SHOW_MODES = [
 
 const TARGETS = [
   { id: 'all', label: 'Wote' },
-  { id: 'free', label: 'Bure tu' },
+  { id: 'free', label: 'Bure & Expired' },
   { id: 'premium', label: 'Premium' },
 ];
 
@@ -50,26 +90,113 @@ const normalizeType = (t) => {
   return m[t] || t || 'ujumbe';
 };
 
-const typeMeta = (id) => TYPES.find((t) => t.id === id) || TYPES[1];
+const typeMeta = (id) => TYPES.find((t) => t.id === id) || TYPES[0];
 
-const emptyForm = () => ({
-  title: '',
-  description: '',
-  imageUrl: '',
-  buttonText: 'Fungua',
-  buttonUrl: '',
-  type: 'ujumbe',
-  priority: 3,
-  isActive: true,
-  showMode: 'every_launch',
-  targetAudience: 'all',
-  targetMaxVersion: '',
-  targetMinVersion: '',
-  backgroundStyle: 'dark_glass',
-  offerAmountTsh: '1700',
-  offerPeriodDays: '7',
-  offerCountdownMinutes: '10',
-});
+const unitToMinutes = (value, unit) => {
+  const v = Math.max(1, Math.floor(Number(value) || 1));
+  switch (unit) {
+    case 'minutes':
+      return v;
+    case 'hours':
+      return v * 60;
+    case 'weeks':
+      return v * 7 * 24 * 60;
+    case 'months':
+      return v * 30 * 24 * 60;
+    case 'days':
+    default:
+      return v * 24 * 60;
+  }
+};
+
+const unitToApproxDays = (value, unit) => {
+  const v = Math.max(1, Math.floor(Number(value) || 1));
+  switch (unit) {
+    case 'minutes':
+      return Math.max(1, Math.ceil(v / 1440));
+    case 'hours':
+      return Math.max(1, Math.ceil(v / 24));
+    case 'weeks':
+      return v * 7;
+    case 'months':
+      return v * 30;
+    case 'days':
+    default:
+      return v;
+  }
+};
+
+const inferStayFromEndsAt = (endsAt) => {
+  if (!endsAt) return { value: '1', unit: 'days' };
+  const diffMs = new Date(endsAt).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return { value: '1', unit: 'days' };
+  const mins = Math.max(1, Math.round(diffMs / 60000));
+  if (mins % (7 * 1440) === 0) return { value: String(mins / (7 * 1440)), unit: 'weeks' };
+  if (mins % 1440 === 0) return { value: String(mins / 1440), unit: 'days' };
+  if (mins >= 60 && mins % 60 === 0) return { value: String(mins / 60), unit: 'hours' };
+  if (mins >= 1440) return { value: String(Math.round(mins / 1440)), unit: 'days' };
+  if (mins >= 60) return { value: String(Math.round(mins / 60)), unit: 'hours' };
+  return { value: String(mins), unit: 'minutes' };
+};
+
+const formatDurationSw = (value, unit) => {
+  const v = Number(value) || 0;
+  if (v <= 0) return '';
+  switch (unit) {
+    case 'minutes':
+      return v === 1 ? 'dakika 1' : `dakika ${v}`;
+    case 'hours':
+      return v === 1 ? 'saa 1' : `masaa ${v}`;
+    case 'weeks':
+      return v === 1 ? 'wiki 1' : `wiki ${v}`;
+    case 'months':
+      return v === 1 ? 'mwezi 1' : `miezi ${v}`;
+    case 'days':
+    default:
+      return v === 1 ? 'siku 1' : `siku ${v}`;
+  }
+};
+
+const formatRemainingTime = (endsAt) => {
+  if (!endsAt) return '';
+  const diffMs = new Date(endsAt).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'Imekwisha muda';
+  const totalMins = Math.ceil(diffMs / 60000);
+  if (totalMins < 60) return `Zimebaki dak ${totalMins}`;
+  const hours = Math.floor(totalMins / 60);
+  const remMins = totalMins % 60;
+  if (hours < 24) return remMins > 0 ? `Zimebaki saa ${hours} dak ${remMins}` : `Zimebaki saa ${hours}`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `Zimebaki siku ${days} saa ${remHours}` : `Zimebaki siku ${days}`;
+};
+
+const formatTsh = (n) => `Tsh ${(Number(n) || 0).toLocaleString('en-US')}`;
+
+const emptyForm = (initialType = 'ofa') => {
+  const isOfa = initialType === 'ofa';
+  return {
+    title: '',
+    description: '',
+    imageUrl: '',
+    buttonText: isOfa ? 'Daka Ofa Sasa' : 'Fungua',
+    buttonUrl: '',
+    type: initialType,
+    priority: isOfa ? 1 : 3,
+    isActive: true,
+    showMode: 'every_launch',
+    targetAudience: isOfa ? 'free' : 'all',
+    backgroundStyle: 'dark_glass',
+    offerKind: 'discount',
+    offerOriginalAmountTsh: '5000',
+    offerAmountTsh: '2500',
+    offerDurationValue: '7',
+    offerDurationUnit: 'days',
+    offerStayValue: '1',
+    offerStayUnit: 'days',
+    offerMaxClaims: '200',
+  };
+};
 
 const PromotionSection = () => {
   const [stats, setStats] = useState(null);
@@ -79,7 +206,7 @@ const PromotionSection = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [typePickerOpen, setTypePickerOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState(emptyForm());
+  const [form, setForm] = useState(emptyForm('ofa'));
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -102,69 +229,103 @@ const PromotionSection = () => {
     load();
   }, [load]);
 
-  const openCreate = () => {
+  const openCreate = (initialType = 'ofa') => {
     setEditing(null);
-    setForm(emptyForm());
+    setForm(emptyForm(initialType));
     setModalOpen(true);
   };
 
   const openEdit = (item) => {
     setEditing(item);
     const type = normalizeType(item.type);
+    const kind = item.offerKind === 'free' ? 'free' : 'discount';
+    const stay = inferStayFromEndsAt(item.offerEndsAt);
     setForm({
       title: item.title || '',
       description: item.description || '',
       imageUrl: item.imageUrl || '',
-      buttonText: item.buttonText || 'Fungua',
+      buttonText: item.buttonText || (type === 'ofa' ? 'Daka Ofa Sasa' : 'Fungua'),
       buttonUrl: item.buttonUrl || '',
       type,
       priority: item.priority || 3,
       isActive: item.isActive !== false,
-      showMode: item.showMode || 'daily',
-      targetAudience: (() => {
-        if (type === 'ofa') return 'free';
-        const t = item.targetAudience || 'all';
-        if (t === 'android' || t === 'version') return 'all';
-        return t;
-      })(),
-      targetMaxVersion: item.targetMaxVersion || '',
-      targetMinVersion: item.targetMinVersion || '',
-      backgroundStyle: item.backgroundStyle || 'dark_glass',
-      offerAmountTsh: String(item.offerAmountTsh ?? 1700),
-      offerPeriodDays: String(item.offerPeriodDays ?? 7),
-      offerCountdownMinutes: String(item.offerCountdownMinutes ?? 10),
+      showMode: item.showMode || 'every_launch',
+      targetAudience: type === 'ofa' ? 'free' : item.targetAudience || 'all',
+      backgroundStyle: 'dark_glass',
+      offerKind: kind,
+      offerOriginalAmountTsh: item.offerOriginalAmountTsh ? String(item.offerOriginalAmountTsh) : '',
+      offerAmountTsh: item.offerAmountTsh != null ? String(item.offerAmountTsh) : '',
+      offerDurationValue: String(item.offerDurationValue ?? item.offerPeriodDays ?? 7),
+      offerDurationUnit: item.offerDurationUnit || 'days',
+      offerStayValue: stay.value,
+      offerStayUnit: stay.unit,
+      offerMaxClaims: item.offerMaxClaims ? String(item.offerMaxClaims) : '',
     });
     setModalOpen(true);
   };
 
   const buildPayload = () => {
     const type = form.type;
+    const isOfa = type === 'ofa';
     const payload = {
       title: form.title.trim(),
       description: form.description.trim(),
       imageUrl: type === 'picha' ? form.imageUrl.trim() || null : null,
-      buttonText: type === 'tangazo' ? form.buttonText.trim() || 'Fungua' : '',
+      buttonText: isOfa
+        ? form.offerKind === 'free'
+          ? 'Daka Ofa Bure'
+          : 'Daka Ofa Sasa'
+        : type === 'tangazo'
+          ? form.buttonText.trim() || 'Fungua'
+          : '',
       buttonUrl: type === 'tangazo' ? form.buttonUrl.trim() || null : null,
       type,
-      priority: Number(form.priority) || 3,
+      priority: isOfa ? 1 : Number(form.priority) || 3,
       isActive: !!form.isActive,
-      showMode: form.showMode,
-      targetAudience: type === 'ofa' ? 'free' : form.targetAudience,
+      showMode: isOfa ? 'every_launch' : form.showMode,
+      targetAudience: isOfa ? 'free' : form.targetAudience,
       targetMaxVersion: null,
-      targetMinVersion: form.targetMinVersion.trim() || null,
-      backgroundStyle: form.backgroundStyle,
+      targetMinVersion: null,
+      backgroundStyle: 'dark_glass',
     };
-    if (type === 'ofa') {
-      payload.offerAmountTsh = Number(form.offerAmountTsh) || 0;
-      payload.offerPeriodDays = Number(form.offerPeriodDays) || 0;
-      payload.offerCountdownMinutes = Number(form.offerCountdownMinutes) || 0;
+
+    if (isOfa) {
+      const kind = form.offerKind === 'free' ? 'free' : 'discount';
+      const durVal = Math.max(1, Math.floor(Number(form.offerDurationValue) || 1));
+      const durUnit = form.offerDurationUnit || 'days';
+      const stayVal = Math.max(1, Math.floor(Number(form.offerStayValue) || 1));
+      const stayUnit = form.offerStayUnit || 'days';
+      const stayMins = unitToMinutes(stayVal, stayUnit);
+      const endsIso = new Date(Date.now() + stayMins * 60 * 1000).toISOString();
+      const maxClaimsNum = Number(form.offerMaxClaims);
+
+      payload.offerKind = kind;
+      payload.offerDurationValue = durVal;
+      payload.offerDurationUnit = durUnit;
+      payload.offerPeriodDays = unitToApproxDays(durVal, durUnit);
+      payload.offerStayValue = stayVal;
+      payload.offerStayUnit = stayUnit;
+      payload.offerCountdownMinutes = stayMins;
+      payload.offerEndsAt = endsIso;
+      payload.offerMaxClaims =
+        Number.isFinite(maxClaimsNum) && maxClaimsNum > 0 ? Math.floor(maxClaimsNum) : null;
+
+      if (kind === 'discount') {
+        const origNum = Number(form.offerOriginalAmountTsh);
+        payload.offerAmountTsh = Math.floor(Number(form.offerAmountTsh) || 0);
+        payload.offerOriginalAmountTsh =
+          Number.isFinite(origNum) && origNum > 0 ? Math.floor(origNum) : null;
+      } else {
+        payload.offerAmountTsh = 0;
+        payload.offerOriginalAmountTsh = null;
+      }
     }
     return payload;
   };
 
   const handleSave = async () => {
     if (!form.title.trim()) {
-      Alert.alert('Thibitisha', 'Kichwa kinahitajika');
+      Alert.alert('Thibitisha', 'Weka jina la ofa au tangazo');
       return;
     }
     if (form.type === 'picha' && !form.imageUrl.trim()) {
@@ -172,19 +333,28 @@ const PromotionSection = () => {
       return;
     }
     if (form.type === 'ofa') {
-      if (!(Number(form.offerAmountTsh) > 0)) {
-        Alert.alert('Thibitisha', 'Weka bei ya ofa (TZS)');
+      if (!(Number(form.offerDurationValue) > 0)) {
+        Alert.alert('Thibitisha', 'Weka muda wa ofa (mf. 40, 2, 7)');
         return;
       }
-      if (!(Number(form.offerPeriodDays) > 0)) {
-        Alert.alert('Thibitisha', 'Weka muda wa usajili (siku)');
+      if (!(Number(form.offerStayValue) > 0)) {
+        Alert.alert('Thibitisha', 'Weka muda wa ofa kukaa hewani (mf. 1 siku, 2 masaa, 40 dakika)');
         return;
       }
-      if (!(Number(form.offerCountdownMinutes) > 0)) {
-        Alert.alert('Thibitisha', 'Weka muda wa kuhesabu ofa (dakika)');
-        return;
+      if (form.offerKind === 'discount') {
+        const offerPrice = Number(form.offerAmountTsh);
+        const origPrice = Number(form.offerOriginalAmountTsh);
+        if (!(offerPrice >= 100)) {
+          Alert.alert('Thibitisha', 'Weka bei ya ofa (angalau Tsh 100)');
+          return;
+        }
+        if (form.offerOriginalAmountTsh.trim() && !(origPrice > offerPrice)) {
+          Alert.alert('Thibitisha', 'Bei ya kawaida lazima iwe kubwa kuliko bei ya ofa');
+          return;
+        }
       }
     }
+
     setSaving(true);
     try {
       const payload = buildPayload();
@@ -196,7 +366,15 @@ const PromotionSection = () => {
       setModalOpen(false);
       await load();
     } catch (e) {
-      Alert.alert('Imeshindwa', e?.message || 'Haijahifadhiwa');
+      const raw = String(e?.message || 'Haijahifadhiwa');
+      if (raw.includes('offerAmountTsh') && form.offerKind === 'free') {
+        Alert.alert(
+          'Deploy Backend Kwanza',
+          'Seva ya Railway bado ina toleo la zamani. Push/deploy backend ili ofa za bure na mipangilio mipya ifanye kazi.',
+        );
+      } else {
+        Alert.alert('Imeshindwa', raw);
+      }
     } finally {
       setSaving(false);
     }
@@ -232,28 +410,31 @@ const PromotionSection = () => {
   const setField = (key, value) => setForm((f) => ({ ...f, [key]: value }));
 
   const onTypeSelect = (id) => {
-    setField('type', id);
-    if (id === 'ofa') {
-      setForm((f) => ({
-        ...f,
-        type: id,
-        targetAudience: 'free',
-        showMode: 'every_launch',
-        priority: 1,
-      }));
-    }
+    setForm((f) => ({
+      ...f,
+      type: id,
+      targetAudience: id === 'ofa' ? 'free' : f.targetAudience,
+      showMode: id === 'ofa' ? 'every_launch' : f.showMode,
+      priority: id === 'ofa' ? 1 : f.priority,
+    }));
     setTypePickerOpen(false);
   };
 
   if (loading) {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#a78bfa" />
+        <ActivityIndicator size="large" color="#a3e635" />
       </View>
     );
   }
 
   const selectedType = typeMeta(form.type);
+  const origVal = Number(form.offerOriginalAmountTsh) || 0;
+  const offerVal = Number(form.offerAmountTsh) || 0;
+  const discountPct =
+    form.offerKind === 'discount' && origVal > offerVal && origVal > 0
+      ? Math.round(((origVal - offerVal) / origVal) * 100)
+      : 0;
 
   return (
     <View style={styles.wrap}>
@@ -269,56 +450,143 @@ const PromotionSection = () => {
         }
         contentContainerStyle={styles.scroll}>
         <View style={styles.statsRow}>
-          <StatCard label="Views" value={stats?.totalViews} icon="eye-outline" color="#60a5fa" />
-          <StatCard label="Bofya" value={stats?.totalClicks} icon="cursor-default-click" color="#34d399" />
+          <StatCard label="Ofa Hai" value={stats?.activePromotions} icon="lightning-bolt" color="#a3e635" />
+          <StatCard label="Wamedaka" value={stats?.totalClaims ?? 0} icon="gift-open-outline" color="#34d399" />
         </View>
         <View style={styles.statsRow}>
-          <StatCard label="Hai" value={stats?.activePromotions} icon="lightning-bolt" color="#fbbf24" />
+          <StatCard label="Views" value={stats?.totalViews} icon="eye-outline" color="#60a5fa" />
           <StatCard label="CTR" value={`${stats?.ctrPercent ?? 0}%`} icon="chart-line" color="#a78bfa" />
         </View>
 
-        <TouchableOpacity style={styles.createBtn} onPress={openCreate} activeOpacity={0.85}>
-          <LinearGradient colors={['#14b8a6', '#0f766e']} style={styles.createGrad}>
-            <Icon name="plus-circle-outline" size={22} color="#fff" />
-            <Text style={styles.createText}>Tengeneza tangazo</Text>
-          </LinearGradient>
-        </TouchableOpacity>
+        <View style={styles.actionRow}>
+          <TouchableOpacity
+            style={[styles.primaryBtn, { flex: 1.35 }]}
+            onPress={() => openCreate('ofa')}
+            activeOpacity={0.85}>
+            <Icon name="tag-heart-outline" size={20} color="#020617" />
+            <Text style={styles.primaryBtnText}>Tengeneza Ofa</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.secondaryBtn, { flex: 1 }]}
+            onPress={() => openCreate('ujumbe')}
+            activeOpacity={0.85}>
+            <Icon name="bullhorn-outline" size={18} color="#e2e8f0" />
+            <Text style={styles.secondaryBtnText}>Tangazo</Text>
+          </TouchableOpacity>
+        </View>
 
         {items.length === 0 ? (
-          <Text style={styles.empty}>Hakuna matangazo bado.</Text>
+          <Text style={styles.empty}>Hakuna ofa au matangazo bado.</Text>
         ) : (
           items.map((item) => {
-            const t = typeMeta(normalizeType(item.type));
+            const normType = normalizeType(item.type);
+            const t = typeMeta(normType);
+            const isOfa = normType === 'ofa';
+            const isFreeOffer = isOfa && item.offerKind === 'free';
+            const maxC = Number(item.offerMaxClaims) || 0;
+            const claimedC = Number(item.offerClaimsCount) || 0;
+            const remC = maxC > 0 ? Math.max(0, maxC - claimedC) : null;
+            const progressPct = maxC > 0 ? Math.min(100, Math.round((claimedC / maxC) * 100)) : 0;
+
             return (
-              <View key={String(item.id)} style={styles.card}>
-                <View style={[styles.typeBadge, { backgroundColor: `${t.color}22` }]}>
-                  <Icon name={t.icon} size={18} color={t.color} />
-                  <Text style={[styles.typeBadgeText, { color: t.color }]}>{t.label}</Text>
+              <View key={String(item.id)} style={[styles.card, isOfa && styles.ofaCard]}>
+                <View style={styles.badgeRow}>
+                  <View style={[styles.typeBadge, { backgroundColor: `${t.color}20` }]}>
+                    <Icon name={isFreeOffer ? 'gift-outline' : t.icon} size={14} color={t.color} />
+                    <Text style={[styles.typeBadgeText, { color: t.color }]}>
+                      {isOfa ? (isFreeOffer ? 'OFA BURE' : 'OFA PUNGUZO') : t.label}
+                    </Text>
+                  </View>
+                  {isOfa ? (
+                    <View style={styles.audiencePill}>
+                      <Text style={styles.audiencePillText}>Free & Expired</Text>
+                    </View>
+                  ) : null}
+                  {item.isExpired ? (
+                    <View style={styles.closedPill}>
+                      <Text style={styles.closedPillText}>IMEISHA</Text>
+                    </View>
+                  ) : item.isExhausted ? (
+                    <View style={styles.closedPill}>
+                      <Text style={styles.closedPillText}>ZIMEJAA</Text>
+                    </View>
+                  ) : null}
                 </View>
+
                 <View style={styles.cardTop}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{item.title}</Text>
-                    <Text style={styles.cardMeta}>
-                      {PRIORITY_LABELS[item.priority] || 'Medium'} · {item.showMode}
-                    </Text>
-                    <Text style={styles.cardStats}>
-                      {item.viewsCount}  · {item.clicksCount} bofya
-                    </Text>
-                    {item.type === 'ofa' && item.offerAmountTsh ? (
-                      <Text style={styles.offerLine}>
-                        Tsh {item.offerAmountTsh} · siku {item.offerPeriodDays}
+                    {item.description ? (
+                      <Text style={styles.cardDesc} numberOfLines={2}>
+                        {item.description}
                       </Text>
                     ) : null}
+
+                    {isOfa ? (
+                      <View style={styles.offerSummaryBox}>
+                        {isFreeOffer ? (
+                          <Text style={styles.offerFreeLine}>
+                            BURE ·{' '}
+                            {formatDurationSw(
+                              item.offerDurationValue ?? item.offerPeriodDays,
+                              item.offerDurationUnit,
+                            )}
+                          </Text>
+                        ) : (
+                          <Text style={styles.offerLine}>
+                            {item.offerOriginalAmountTsh ? (
+                              <Text style={styles.strikeText}>
+                                {formatTsh(item.offerOriginalAmountTsh)}{' '}
+                              </Text>
+                            ) : null}
+                            {formatTsh(item.offerAmountTsh)} ·{' '}
+                            {formatDurationSw(
+                              item.offerDurationValue ?? item.offerPeriodDays,
+                              item.offerDurationUnit,
+                            )}
+                          </Text>
+                        )}
+
+                        {item.offerEndsAt ? (
+                          <Text style={styles.offerMetaLine}>
+                            {formatRemainingTime(item.offerEndsAt)}
+                          </Text>
+                        ) : null}
+
+                        {maxC > 0 ? (
+                          <View style={styles.quotaWrap}>
+                            <View style={styles.quotaHeader}>
+                              <Text style={styles.quotaText}>
+                                Wamedaka {claimedC} / {maxC}
+                              </Text>
+                              <Text style={[styles.quotaRem, remC === 0 && { color: '#f87171' }]}>
+                                Zimebaki {remC}
+                              </Text>
+                            </View>
+                            <View style={styles.progressBg}>
+                              <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+                            </View>
+                          </View>
+                        ) : (
+                          <Text style={styles.offerMetaLine}>Wamedaka: {claimedC} · Bila kikomo</Text>
+                        )}
+                      </View>
+                    ) : null}
+
+                    <Text style={styles.cardStats}>
+                      {item.viewsCount} views · {item.clicksCount} bofya
+                    </Text>
                   </View>
                   <Switch
                     value={!!item.isActive}
                     onValueChange={() => handleToggle(item)}
-                    trackColor={{ true: '#7c3aed' }}
+                    trackColor={{ true: '#a3e635' }}
                   />
                 </View>
+
                 <View style={styles.cardActions}>
                   <TouchableOpacity onPress={() => openEdit(item)} style={styles.iconBtn}>
-                    <Icon name="pencil-outline" size={20} color="#a78bfa" />
+                    <Icon name="pencil-outline" size={20} color="#cbd5e1" />
                   </TouchableOpacity>
                   <TouchableOpacity onPress={() => handleDelete(item)} style={styles.iconBtn}>
                     <Icon name="delete-outline" size={20} color="#f87171" />
@@ -330,29 +598,51 @@ const PromotionSection = () => {
         )}
       </ScrollView>
 
-      <Modal visible={modalOpen} animationType="slide" transparent onRequestClose={() => setModalOpen(false)}>
+      <Modal
+        visible={modalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setModalOpen(false)}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
             <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-              <Text style={styles.modalTitle}>{editing ? 'Hariri' : 'Tangazo jipya'}</Text>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>
+                  {editing ? 'Hariri' : form.type === 'ofa' ? 'Ofa Mpya' : 'Tangazo Jipya'}
+                </Text>
+                <TouchableOpacity onPress={() => setModalOpen(false)} style={styles.closeModalBtn}>
+                  <Icon name="close" size={20} color="#94a3b8" />
+                </TouchableOpacity>
+              </View>
 
-              <Text style={styles.label}>Aina</Text>
-              <TouchableOpacity
-                style={styles.typeSelect}
-                onPress={() => setTypePickerOpen(true)}
-                activeOpacity={0.85}>
-                <View style={[styles.typeSelectIcon, { backgroundColor: `${selectedType.color}33` }]}>
-                  <Icon name={selectedType.icon} size={22} color={selectedType.color} />
-                </View>
-                <Text style={styles.typeSelectLabel}>{selectedType.label}</Text>
-                <Icon name="chevron-down" size={22} color="#9ca3af" />
-              </TouchableOpacity>
+              {!editing ? (
+                <>
+                  <Text style={styles.label}>Aina</Text>
+                  <TouchableOpacity
+                    style={styles.typeSelect}
+                    onPress={() => setTypePickerOpen(true)}
+                    activeOpacity={0.85}>
+                    <View
+                      style={[styles.typeSelectIcon, { backgroundColor: `${selectedType.color}22` }]}>
+                      <Icon name={selectedType.icon} size={20} color={selectedType.color} />
+                    </View>
+                    <Text style={styles.typeSelectLabel}>{selectedType.label}</Text>
+                    <Icon name="chevron-down" size={20} color="#94a3b8" />
+                  </TouchableOpacity>
+                </>
+              ) : null}
 
-              <Field label="Kichwa *" value={form.title} onChangeText={(v) => setField('title', v)} />
               <Field
-                label="Maelezo"
+                label={form.type === 'ofa' ? 'Jina la Ofa *' : 'Kichwa *'}
+                value={form.title}
+                onChangeText={(v) => setField('title', v)}
+                placeholder={form.type === 'ofa' ? 'mf. Ofa ya Wikiendi' : ''}
+              />
+              <Field
+                label="Maelezo mafupi (hiari)"
                 value={form.description}
                 onChangeText={(v) => setField('description', v)}
+                placeholder={form.type === 'ofa' ? 'mf. Wahi kabla nafasi hazijaisha' : ''}
                 multiline
               />
 
@@ -367,7 +657,11 @@ const PromotionSection = () => {
 
               {form.type === 'tangazo' ? (
                 <>
-                  <Field label="Maandishi ya kitufe" value={form.buttonText} onChangeText={(v) => setField('buttonText', v)} />
+                  <Field
+                    label="Maandishi ya kitufe"
+                    value={form.buttonText}
+                    onChangeText={(v) => setField('buttonText', v)}
+                  />
                   <Field
                     label="Kiungo (Play Store / tovuti)"
                     value={form.buttonUrl}
@@ -378,74 +672,191 @@ const PromotionSection = () => {
               ) : null}
 
               {form.type === 'ofa' ? (
-                <View style={styles.ofaBox}>
-                  <Text style={styles.ofaTitle}>Mipangilio ya ofa</Text>
-                  <Field
-                    label="Bei (TZS)"
-                    value={form.offerAmountTsh}
-                    onChangeText={(v) => setField('offerAmountTsh', v.replace(/\D/g, ''))}
-                    keyboardType="numeric"
-                    placeholder="1700"
-                  />
-                  <Field
-                    label="Muda wa usajili (siku)"
-                    value={form.offerPeriodDays}
-                    onChangeText={(v) => setField('offerPeriodDays', v.replace(/\D/g, ''))}
-                    keyboardType="numeric"
-                    placeholder="7 = wiki moja"
-                  />
-                  <Field
-                    label="Muda wa kuhesabu ofa (dakika)"
-                    value={form.offerCountdownMinutes}
-                    onChangeText={(v) => setField('offerCountdownMinutes', v.replace(/\D/g, ''))}
-                    keyboardType="numeric"
-                    placeholder="10"
-                  />
-                </View>
-              ) : null}
+                <View style={styles.ofaSection}>
+                  {/* 1. Offer Mode: Discount vs Free */}
+                  <Text style={styles.sectionHeading}>1. Aina ya Ofa</Text>
+                  <View style={styles.kindRow}>
+                    {OFFER_KINDS.map((k) => {
+                      const active = form.offerKind === k.id;
+                      return (
+                        <TouchableOpacity
+                          key={k.id}
+                          style={[styles.kindCard, active && styles.kindCardActive]}
+                          onPress={() => setField('offerKind', k.id)}
+                          activeOpacity={0.85}>
+                          <Icon name={k.icon} size={20} color={active ? '#a3e635' : '#94a3b8'} />
+                          <Text style={[styles.kindTitle, active && { color: '#fff' }]}>{k.label}</Text>
+                          <Text style={styles.kindSub}>{k.sub}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
 
-              {form.type !== 'ofa' ? (
-                <>
-                  <Text style={styles.label}>Muonekano</Text>
+                  {/* 2. Pricing (Discount only) */}
+                  {form.offerKind === 'discount' ? (
+                    <>
+                      <Text style={styles.sectionHeading}>2. Bei ya Kifurushi (TZS)</Text>
+                      <View style={styles.twoCol}>
+                        <View style={{ flex: 1 }}>
+                          <Field
+                            label="Bei ya kawaida"
+                            value={form.offerOriginalAmountTsh}
+                            onChangeText={(v) =>
+                              setField('offerOriginalAmountTsh', v.replace(/\D/g, ''))
+                            }
+                            keyboardType="numeric"
+                            placeholder="5000"
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Field
+                            label="Bei ya Ofa *"
+                            value={form.offerAmountTsh}
+                            onChangeText={(v) => setField('offerAmountTsh', v.replace(/\D/g, ''))}
+                            keyboardType="numeric"
+                            placeholder="2500"
+                          />
+                        </View>
+                      </View>
+                      {discountPct > 0 ? (
+                        <View style={styles.discountPreview}>
+                          <Icon name="check-decagram" size={16} color="#a3e635" />
+                          <Text style={styles.discountPreviewText}>
+                            Badala ya {formatTsh(origVal)} → Lipa {formatTsh(offerVal)} (-{discountPct}%)
+                          </Text>
+                        </View>
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  {/* 3. Access / Package Period */}
+                  <Text style={styles.sectionHeading}>
+                    {form.offerKind === 'free'
+                      ? '2. Muda wa kutazama chaneli bure'
+                      : '3. Muda wa kifurushi'}
+                  </Text>
+                  <View style={styles.inlineNumberRow}>
+                    <TextInput
+                      style={styles.inlineNumberInput}
+                      value={form.offerDurationValue}
+                      onChangeText={(v) => setField('offerDurationValue', v.replace(/\D/g, ''))}
+                      keyboardType="numeric"
+                      placeholder="7"
+                      placeholderTextColor="#64748b"
+                    />
+                    <View style={styles.inlineChips}>
+                      {ACCESS_DURATION_UNITS.map((u) => (
+                        <Chip
+                          key={u.id}
+                          label={u.label}
+                          active={form.offerDurationUnit === u.id}
+                          onPress={() => setField('offerDurationUnit', u.id)}
+                        />
+                      ))}
+                    </View>
+                  </View>
+
+                  {/* 4. Offer Stay Duration (Simple Countdown — NO date/time typing!) */}
+                  <Text style={styles.sectionHeading}>
+                    {form.offerKind === 'free'
+                      ? '3. Ofa ikae hewani muda gani? (Countdown)'
+                      : '4. Ofa ikae hewani muda gani? (Countdown)'}
+                  </Text>
                   <View style={styles.chipRow}>
-                    {STYLES.map((s) => (
+                    {STAY_PRESETS.map((p) => {
+                      const active =
+                        form.offerStayValue === p.value && form.offerStayUnit === p.unit;
+                      return (
+                        <Chip
+                          key={p.label}
+                          label={p.label}
+                          active={active}
+                          onPress={() =>
+                            setForm((f) => ({
+                              ...f,
+                              offerStayValue: p.value,
+                              offerStayUnit: p.unit,
+                            }))
+                          }
+                        />
+                      );
+                    })}
+                  </View>
+                  <View style={styles.inlineNumberRow}>
+                    <TextInput
+                      style={styles.inlineNumberInput}
+                      value={form.offerStayValue}
+                      onChangeText={(v) => setField('offerStayValue', v.replace(/\D/g, ''))}
+                      keyboardType="numeric"
+                      placeholder="1"
+                      placeholderTextColor="#64748b"
+                    />
+                    <View style={styles.inlineChips}>
+                      {STAY_UNITS.map((u) => (
+                        <Chip
+                          key={u.id}
+                          label={u.label}
+                          active={form.offerStayUnit === u.id}
+                          onPress={() => setField('offerStayUnit', u.id)}
+                        />
+                      ))}
+                    </View>
+                  </View>
+
+                  {/* 5. Max Claims Quota */}
+                  <Text style={styles.sectionHeading}>
+                    {form.offerKind === 'free'
+                      ? '4. Idadi ya watu wa kudaka (Nafasi)'
+                      : '5. Idadi ya watu wa kudaka (Nafasi)'}
+                  </Text>
+                  <View style={styles.chipRow}>
+                    {QUOTA_PRESETS.map((q) => (
                       <Chip
-                        key={s.id}
-                        label={s.label}
-                        active={form.backgroundStyle === s.id}
-                        onPress={() => setField('backgroundStyle', s.id)}
+                        key={q.label}
+                        label={q.label}
+                        active={form.offerMaxClaims === q.value}
+                        onPress={() => setField('offerMaxClaims', q.value)}
                       />
                     ))}
                   </View>
-                </>
-              ) : null}
-
-              <Text style={styles.label}>Kipaumbele</Text>
-              <View style={styles.chipRow}>
-                {[1, 2, 3, 4].map((p) => (
-                  <Chip
-                    key={p}
-                    label={PRIORITY_LABELS[p]}
-                    active={form.priority === p}
-                    onPress={() => setField('priority', p)}
+                  <Field
+                    label="Au andika idadi (acha wazi kama haina kikomo)"
+                    value={form.offerMaxClaims}
+                    onChangeText={(v) => setField('offerMaxClaims', v.replace(/\D/g, ''))}
+                    keyboardType="numeric"
+                    placeholder="mf. 200"
                   />
-                ))}
-              </View>
 
-              <Text style={styles.label}>Onyesha</Text>
-              <View style={styles.chipRow}>
-                {SHOW_MODES.map((m) => (
-                  <Chip
-                    key={m.id}
-                    label={m.label}
-                    active={form.showMode === m.id}
-                    onPress={() => setField('showMode', m.id)}
-                  />
-                ))}
-              </View>
-
-              {form.type !== 'ofa' ? (
+                  <Text style={styles.audienceNote}>
+                    Inaonekana kwa wateja wa Bure na walioisha muda pekee. Ikifika 0 au muda kuisha inajifunga yenyewe.
+                  </Text>
+                </View>
+              ) : (
                 <>
+                  <Text style={styles.label}>Kipaumbele</Text>
+                  <View style={styles.chipRow}>
+                    {[1, 2, 3, 4].map((p) => (
+                      <Chip
+                        key={p}
+                        label={PRIORITY_LABELS[p]}
+                        active={form.priority === p}
+                        onPress={() => setField('priority', p)}
+                      />
+                    ))}
+                  </View>
+
+                  <Text style={styles.label}>Onyesha</Text>
+                  <View style={styles.chipRow}>
+                    {SHOW_MODES.map((m) => (
+                      <Chip
+                        key={m.id}
+                        label={m.label}
+                        active={form.showMode === m.id}
+                        onPress={() => setField('showMode', m.id)}
+                      />
+                    ))}
+                  </View>
+
                   <Text style={styles.label}>Lengo</Text>
                   <View style={styles.chipRow}>
                     {TARGETS.map((t) => (
@@ -458,11 +869,15 @@ const PromotionSection = () => {
                     ))}
                   </View>
                 </>
-              ) : null}
+              )}
 
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Imewashwa</Text>
-                <Switch value={form.isActive} onValueChange={(v) => setField('isActive', v)} />
+                <Text style={styles.switchLabel}>Washa ofa mara moja</Text>
+                <Switch
+                  value={form.isActive}
+                  onValueChange={(v) => setField('isActive', v)}
+                  trackColor={{ true: '#a3e635' }}
+                />
               </View>
 
               <View style={styles.modalActions}>
@@ -471,7 +886,7 @@ const PromotionSection = () => {
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={saving}>
                   {saving ? (
-                    <ActivityIndicator color="#fff" />
+                    <ActivityIndicator color="#020617" />
                   ) : (
                     <Text style={styles.saveText}>Hifadhi</Text>
                   )}
@@ -494,9 +909,9 @@ const PromotionSection = () => {
                 key={t.id}
                 style={[styles.pickerRow, form.type === t.id && styles.pickerRowActive]}
                 onPress={() => onTypeSelect(t.id)}>
-                <Icon name={t.icon} size={24} color={t.color} />
+                <Icon name={t.icon} size={22} color={t.color} />
                 <Text style={styles.pickerRowText}>{t.label}</Text>
-                {form.type === t.id ? <Icon name="check" size={20} color="#a78bfa" /> : null}
+                {form.type === t.id ? <Icon name="check" size={20} color="#a3e635" /> : null}
               </TouchableOpacity>
             ))}
           </View>
@@ -507,7 +922,7 @@ const PromotionSection = () => {
 };
 
 const StatCard = ({ label, value, icon, color }) => (
-  <View style={[styles.statCard, { borderColor: `${color}44` }]}>
+  <View style={styles.statCard}>
     <Icon name={icon} size={20} color={color} />
     <Text style={styles.statValue}>
       {typeof value === 'number' ? Number(value).toLocaleString() : value ?? '0'}
@@ -524,7 +939,7 @@ const Field = ({ label, value, onChangeText, multiline, placeholder, keyboardTyp
       value={value}
       onChangeText={onChangeText}
       placeholder={placeholder}
-      placeholderTextColor="#6b7280"
+      placeholderTextColor="#64748b"
       multiline={multiline}
       keyboardType={keyboardType}
     />
@@ -547,53 +962,100 @@ const styles = StyleSheet.create({
   statsRow: { flexDirection: 'row', gap: 12, marginBottom: 12 },
   statCard: {
     flex: 1,
-    backgroundColor: '#0c1220',
+    backgroundColor: '#0f172a',
     borderRadius: 16,
     padding: 14,
     borderWidth: 1,
     borderColor: 'rgba(148, 163, 184, 0.12)',
   },
   statValue: { color: '#fff', fontSize: 22, fontWeight: '800', marginTop: 8 },
-  statLabel: { color: '#9ca3af', fontSize: 12, marginTop: 4 },
-  createBtn: { marginBottom: 20, borderRadius: 14, overflow: 'hidden' },
-  createGrad: {
+  statLabel: { color: '#94a3b8', fontSize: 12, marginTop: 4 },
+  actionRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
+  primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    backgroundColor: '#a3e635',
+    borderRadius: 14,
     paddingVertical: 14,
+    paddingHorizontal: 14,
   },
-  createText: { color: '#fff', fontWeight: '800', fontSize: 16 },
-  empty: { color: '#6b7280', textAlign: 'center', marginTop: 24 },
+  primaryBtnText: { color: '#020617', fontWeight: '800', fontSize: 15 },
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#1e293b',
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.16)',
+  },
+  secondaryBtnText: { color: '#e2e8f0', fontWeight: '700', fontSize: 14.5 },
+  empty: { color: '#64748b', textAlign: 'center', marginTop: 24 },
   card: {
-    backgroundColor: '#0c1220',
+    backgroundColor: '#0f172a',
     borderRadius: 16,
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
     borderColor: 'rgba(148, 163, 184, 0.12)',
   },
+  ofaCard: { borderColor: 'rgba(163, 230, 53, 0.25)' },
+  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 10 },
   typeBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 5,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
-    marginBottom: 10,
   },
-  typeBadgeText: { fontSize: 12, fontWeight: '700' },
+  typeBadgeText: { fontSize: 11, fontWeight: '800' },
+  audiencePill: {
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  audiencePillText: { color: '#cbd5e1', fontSize: 10.5, fontWeight: '700' },
+  closedPill: {
+    backgroundColor: 'rgba(248, 113, 113, 0.16)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  closedPillText: { color: '#f87171', fontSize: 10.5, fontWeight: '800' },
   cardTop: { flexDirection: 'row', alignItems: 'flex-start' },
-  cardTitle: { color: '#fff', fontSize: 17, fontWeight: '700' },
-  cardMeta: { color: '#9ca3af', fontSize: 12, marginTop: 4 },
-  cardStats: { color: '#6b7280', fontSize: 11, marginTop: 6 },
-  offerLine: { color: '#34d399', fontSize: 12, marginTop: 6, fontWeight: '600' },
-  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12, gap: 8 },
+  cardTitle: { color: '#fff', fontSize: 16.5, fontWeight: '800' },
+  cardDesc: { color: '#94a3b8', fontSize: 12.5, marginTop: 4 },
+  cardStats: { color: '#64748b', fontSize: 11, marginTop: 10 },
+  offerSummaryBox: {
+    marginTop: 10,
+    backgroundColor: '#020617',
+    borderRadius: 12,
+    padding: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.1)',
+  },
+  offerLine: { color: '#a3e635', fontSize: 13.5, fontWeight: '800' },
+  offerFreeLine: { color: '#34d399', fontSize: 13.5, fontWeight: '800' },
+  strikeText: { color: '#94a3b8', textDecorationLine: 'line-through', fontWeight: '600' },
+  offerMetaLine: { color: '#cbd5e1', fontSize: 11.5, marginTop: 5 },
+  quotaWrap: { marginTop: 8 },
+  quotaHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
+  quotaText: { color: '#cbd5e1', fontSize: 11.5, fontWeight: '700' },
+  quotaRem: { color: '#a3e635', fontSize: 11.5, fontWeight: '800' },
+  progressBg: { height: 6, backgroundColor: '#1e293b', borderRadius: 99, overflow: 'hidden' },
+  progressFill: { height: 6, backgroundColor: '#a3e635', borderRadius: 99 },
+  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 8, gap: 8 },
   iconBtn: { padding: 8 },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.75)',
+    backgroundColor: 'rgba(2, 6, 23, 0.82)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
@@ -602,109 +1064,184 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     maxHeight: '92%',
     padding: 20,
+    borderTopWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.14)',
   },
-  modalTitle: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 8 },
-  label: { color: '#9ca3af', fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 8 },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalTitle: { color: '#fff', fontSize: 21, fontWeight: '800' },
+  closeModalBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#1e293b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  label: { color: '#94a3b8', fontSize: 12.5, fontWeight: '700', marginTop: 10, marginBottom: 6 },
+  sectionHeading: {
+    color: '#e2e8f0',
+    fontSize: 13,
+    fontWeight: '800',
+    marginTop: 12,
+    marginBottom: 8,
+  },
   typeSelect: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#111827',
+    backgroundColor: '#020617',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#374151',
-    padding: 12,
-    marginBottom: 8,
-    gap: 12,
+    borderColor: '#1e293b',
+    padding: 11,
+    marginBottom: 12,
+    gap: 10,
   },
   typeSelectIcon: {
-    width: 40,
-    height: 40,
+    width: 36,
+    height: 36,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  typeSelectLabel: { flex: 1, color: '#fff', fontSize: 16, fontWeight: '700' },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  typeSelectLabel: { flex: 1, color: '#fff', fontSize: 15, fontWeight: '700' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: '#1f2937',
+    borderRadius: 999,
+    backgroundColor: '#1e293b',
   },
-  chipActive: { backgroundColor: '#6d28d9' },
-  chipText: { color: '#9ca3af', fontSize: 12, fontWeight: '600' },
-  chipTextActive: { color: '#fff' },
-  field: { marginBottom: 12 },
-  fieldLabel: { color: '#d1d5db', fontSize: 13, marginBottom: 6 },
+  chipActive: { backgroundColor: '#a3e635' },
+  chipText: { color: '#cbd5e1', fontSize: 12, fontWeight: '700' },
+  chipTextActive: { color: '#020617' },
+  field: { marginBottom: 10 },
+  fieldLabel: { color: '#94a3b8', fontSize: 12, fontWeight: '600', marginBottom: 5 },
   input: {
-    backgroundColor: '#111827',
-    borderRadius: 10,
+    backgroundColor: '#020617',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#374151',
+    borderColor: '#1e293b',
     color: '#fff',
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 15,
   },
-  inputMulti: { minHeight: 80, textAlignVertical: 'top' },
-  ofaBox: {
-    backgroundColor: '#052e16',
-    borderRadius: 12,
+  inputMulti: { minHeight: 64, textAlignVertical: 'top' },
+  ofaSection: {
+    backgroundColor: '#0b1220',
+    borderRadius: 16,
     padding: 14,
+    marginTop: 4,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#166534',
+    borderColor: 'rgba(148, 163, 184, 0.12)',
   },
-  ofaTitle: { color: '#34d399', fontWeight: '800', fontSize: 15, marginBottom: 8 },
-  ofaHint: { color: '#6b7280', fontSize: 12, marginBottom: 12, lineHeight: 18 },
+  kindRow: { flexDirection: 'row', gap: 10, marginBottom: 6 },
+  kindCard: {
+    flex: 1,
+    backgroundColor: '#020617',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1.5,
+    borderColor: '#1e293b',
+  },
+  kindCardActive: {
+    borderColor: '#a3e635',
+    backgroundColor: 'rgba(163, 230, 53, 0.08)',
+  },
+  kindTitle: { color: '#cbd5e1', fontSize: 14, fontWeight: '800', marginTop: 6 },
+  kindSub: { color: '#94a3b8', fontSize: 11, marginTop: 3, lineHeight: 15 },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  discountPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(163, 230, 53, 0.12)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 6,
+  },
+  discountPreviewText: { color: '#a3e635', fontSize: 12, fontWeight: '700', flex: 1 },
+  inlineNumberRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginBottom: 8,
+  },
+  inlineNumberInput: {
+    width: 72,
+    backgroundColor: '#020617',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#334155',
+    color: '#fff',
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    fontSize: 16,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  inlineChips: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  audienceNote: {
+    color: '#64748b',
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 4,
+  },
   switchRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginVertical: 12,
+    marginVertical: 10,
   },
-  switchLabel: { color: '#fff', fontSize: 16 },
-  modalActions: { flexDirection: 'row', gap: 12, marginTop: 16, marginBottom: 24 },
+  switchLabel: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  modalActions: { flexDirection: 'row', gap: 12, marginTop: 12, marginBottom: 24 },
   cancelBtn: {
     flex: 1,
     paddingVertical: 14,
     borderRadius: 12,
-    backgroundColor: '#1f2937',
+    backgroundColor: '#1e293b',
     alignItems: 'center',
   },
-  cancelText: { color: '#9ca3af', fontWeight: '700' },
+  cancelText: { color: '#cbd5e1', fontWeight: '700' },
   saveBtn: {
-    flex: 1,
+    flex: 1.2,
     paddingVertical: 14,
     borderRadius: 12,
-    backgroundColor: '#7c3aed',
+    backgroundColor: '#a3e635',
     alignItems: 'center',
   },
-  saveText: { color: '#fff', fontWeight: '800' },
+  saveText: { color: '#020617', fontWeight: '800', fontSize: 15 },
   pickerBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(0,0,0,0.65)',
     justifyContent: 'center',
     padding: 24,
   },
   pickerSheet: {
-    backgroundColor: '#111827',
+    backgroundColor: '#0f172a',
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#374151',
+    borderColor: '#1e293b',
   },
-  pickerTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginBottom: 12 },
+  pickerTitle: { color: '#fff', fontSize: 17, fontWeight: '800', marginBottom: 10 },
   pickerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    paddingVertical: 14,
+    gap: 12,
+    paddingVertical: 13,
     paddingHorizontal: 8,
     borderRadius: 10,
   },
-  pickerRowActive: { backgroundColor: '#1f2937' },
-  pickerRowText: { flex: 1, color: '#fff', fontSize: 16, fontWeight: '600' },
+  pickerRowActive: { backgroundColor: '#1e293b' },
+  pickerRowText: { flex: 1, color: '#fff', fontSize: 15, fontWeight: '600' },
 });
 
 export default PromotionSection;

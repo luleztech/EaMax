@@ -53,9 +53,67 @@ const formatDate = (iso) => {
     : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
+const formatDateTime = (iso) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const formatRemaining = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = d.getTime() - Date.now();
+  if (diffMs <= 0) return '';
+  const totalMins = Math.ceil(diffMs / 60000);
+  const days = Math.floor(totalMins / 1440);
+  const hours = Math.floor((totalMins % 1440) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h left` : `${days}d left`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m left` : `${hours}h left`;
+  return `${Math.max(1, mins)}m left`;
+};
+
+const previewStackedExpiry = (existingIso, amount, unit) => {
+  const n = Math.floor(Number(amount));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const now = new Date();
+  const existing = existingIso ? new Date(existingIso) : null;
+  const base =
+    existing && !Number.isNaN(existing.getTime()) && existing > now
+      ? new Date(existing.getTime())
+      : new Date(now.getTime());
+  const stacked = existing && !Number.isNaN(existing.getTime()) && existing > now;
+  switch (unit) {
+    case 'hours':
+      base.setHours(base.getHours() + n);
+      break;
+    case 'days':
+      base.setDate(base.getDate() + n);
+      break;
+    case 'weeks':
+      base.setDate(base.getDate() + n * 7);
+      break;
+    case 'months':
+      base.setMonth(base.getMonth() + n);
+      break;
+    default:
+      base.setDate(base.getDate() + n);
+  }
+  return { iso: base.toISOString(), stacked };
+};
+
 const UserRow = React.memo(({ user, onPress }) => {
   const status = statusOf(user);
   const exp = user.premium_expires_at;
+  const rem = status === 'Premium' ? formatRemaining(exp) : '';
   return (
     <TouchableOpacity activeOpacity={0.8} style={styles.userRow} onPress={() => onPress(user)}>
       <Avatar text={initialsOf(user)} />
@@ -65,6 +123,7 @@ const UserRow = React.memo(({ user, onPress }) => {
         </Text>
         <Text style={styles.userSub} numberOfLines={1}>
           Joined {timeAgo(user.created_at) || '—'}
+          {rem ? ` · ${rem}` : ''}
           {exp && status !== 'Free' ? ` · until ${formatDate(exp)}` : ''}
         </Text>
       </View>
@@ -182,10 +241,23 @@ const UsersSection = () => {
     if (!selected || !Number.isFinite(duration) || duration <= 0) return toast('Enter a valid number');
     setBusy(true);
     try {
-      await adminUsersAPI.giveSpecialAccess(Number(selected.id), duration, unit);
-      toast(`Added ${duration} ${unit}`);
-      setSelected(null);
+      const res = await adminUsersAPI.giveSpecialAccess(Number(selected.id), duration, unit);
+      const nextExp = res?.expiresAfter || res?.premium_expires_at || res?.premiumExpiresAt || selected.premium_expires_at;
+      const updatedUser = {
+        ...selected,
+        is_premium: true,
+        blocked: false,
+        premium_expires_at: nextExp,
+      };
+      setUsers((prev) => prev.map((u) => (u.id === selected.id ? updatedUser : u)));
+      setSelected(updatedUser);
       setCustomN('');
+      const remAfter = formatRemaining(nextExp);
+      toast(
+        res?.stacked
+          ? `Added +${duration} ${unit} · Total ${remAfter || formatDate(nextExp)}`
+          : `Granted +${duration} ${unit} · ${remAfter || formatDate(nextExp)}`,
+      );
       afterChange();
     } catch (e) {
       toast(String(e?.message || 'Could not grant access').slice(0, 100));
@@ -287,6 +359,8 @@ const UsersSection = () => {
   };
 
   const status = selected ? statusOf(selected) : null;
+  const selectedRemaining = selected && status === 'Premium' ? formatRemaining(selected.premium_expires_at) : '';
+  const customPreview = selected ? previewStackedExpiry(selected.premium_expires_at, customN, customUnit) : null;
 
   return (
     <View style={{ flex: 1 }}>
@@ -364,7 +438,8 @@ const UsersSection = () => {
               </View>
               <View style={styles.infoCell}>
                 <Text style={styles.infoLabel}>Premium until</Text>
-                <Text style={styles.infoValue}>{formatDate(selected.premium_expires_at)}</Text>
+                <Text style={styles.infoValue}>{formatDateTime(selected.premium_expires_at)}</Text>
+                {selectedRemaining ? <Text style={styles.infoHint}>{selectedRemaining}</Text> : null}
               </View>
               <View style={styles.infoCell}>
                 <Text style={styles.infoLabel}>Joined</Text>
@@ -378,7 +453,12 @@ const UsersSection = () => {
               </View>
             </View>
 
-            <Text style={styles.groupTitle}>Give premium access</Text>
+            <Text style={styles.groupTitle}>Add premium time</Text>
+            <Text style={styles.stackNote}>
+              {selectedRemaining
+                ? `Stacks on top of existing ${selectedRemaining} (never deletes current time).`
+                : 'Starts from now and unlocks all channels.'}
+            </Text>
             <View style={styles.presetRow}>
               {PRESETS.map((p) => (
                 <Button
@@ -402,6 +482,18 @@ const UsersSection = () => {
               />
               <Button label="Add" onPress={() => grant(customN, customUnit)} loading={busy} style={{ width: 84 }} />
             </View>
+            {customPreview ? (
+              <View style={styles.previewBanner}>
+                <Text style={styles.previewBannerText}>
+                  {customPreview.stacked ? 'New stacked total: ' : 'Active for: '}
+                  <Text style={{ color: colors.accent, fontWeight: '700' }}>
+                    {formatRemaining(customPreview.iso)}
+                  </Text>
+                  {' · until '}
+                  {formatDateTime(customPreview.iso)}
+                </Text>
+              </View>
+            ) : null}
             <View style={{ marginTop: 10 }}>
               <ChipRow>
                 {UNITS.map((u) => (
@@ -524,6 +616,18 @@ const styles = StyleSheet.create({
   },
   infoLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '600' },
   infoValue: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
+  infoHint: { color: colors.accent, fontSize: 11.5, fontWeight: '700' },
+  stackNote: { color: colors.textSecondary, fontSize: 12, marginTop: -4, marginBottom: 10 },
+  previewBanner: {
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: colors.accentDim,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.35)',
+  },
+  previewBannerText: { color: colors.textPrimary, fontSize: 12, lineHeight: 17 },
   groupTitle: {
     color: colors.textPrimary,
     fontSize: 14,

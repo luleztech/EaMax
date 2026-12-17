@@ -192,12 +192,13 @@ class AppNav extends ChangeNotifier {
   static const int profile = 2;
   static const int channels = 3;
   static const int plans = 4;
+  static const int radios = 5;
 
   int _tab = home;
   int get currentTab => _tab;
 
   static int normalizeTab(int index) {
-    if (index < home || index > plans) return home;
+    if (index < home || index > radios) return home;
     return index;
   }
 

@@ -1,4 +1,5 @@
 const { query } = require('../db');
+const { parseOfferPlanInterval } = require('./campaignOfferHelpers');
 
 /** Fallback when DB table is empty — matches legacy PLAN_CONFIG. */
 const DEFAULT_PLANS = [
@@ -201,9 +202,7 @@ function intervalForPlan(plan) {
 async function resolvePremiumInterval(planKey) {
   const key = String(planKey || '').toLowerCase();
   if (key.startsWith('offer:')) {
-    const days = parseInt(key.split(':')[1], 10);
-    if (Number.isFinite(days) && days > 0 && days <= 366) return `${days} days`;
-    return null;
+    return parseOfferPlanInterval(key);
   }
   const plan = await getPlanBySlug(key);
   return intervalForPlan(plan);

@@ -15,7 +15,10 @@ import '../models/promotion.dart';
 import '../screens/force_update_screen.dart';
 import '../screens/maintenance_screen.dart';
 import '../services/promotion_service.dart';
+import '../services/radio_player_controller.dart';
+import '../widgets/floating_daka_offer_badge.dart';
 import '../widgets/promotion_popup.dart';
+import '../widgets/radio_player_widgets.dart';
 import '../services/app_config_service.dart';
 import '../services/remote_config_service.dart';
 import '../services/realtime_service.dart';
@@ -67,6 +70,8 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
   List<Promotion> _promotionQueue = [];
   int _promotionIndex = 0;
   bool _promotionsLoaded = false;
+  /// Skipped active offer shown as a floating "Daka Ofa" badge for free & expired users.
+  Promotion? _floatingOffer;
   WelcomeOfferGrant? _welcomeOffer;
   DateTime? _welcomeOfferExpiresAt;
   bool? _welcomeOfferChecked = false;
@@ -196,6 +201,13 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
       _points = pts;
       _premium = premium;
       _premiumExpiresAt = premium ? expires : null;
+      if (premium) {
+        _floatingOffer = null;
+        _promotionQueue = _promotionQueue.where((p) => !p.isOfa).toList();
+        if (_promotionIndex >= _promotionQueue.length) {
+          _promotionIndex = 0;
+        }
+      }
     });
     unawaited(UserPremiumCache.save(
       uid: uid,
@@ -597,13 +609,29 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
   Future<void> _loadPromotions() async {
     try {
       promotionService.invalidateCache();
-      final popups = await promotionService.fetchForLaunch(forceRefresh: true);
+      final allEligible = await promotionService.fetchEligible(forceRefresh: true);
+      final popups = (await promotionService.fetchForLaunch(forceRefresh: false))
+          .where((p) => !p.isOfa || (!_premium && p.isOfferStillOpen))
+          .toList();
+
+      Promotion? bestOpenOffer;
+      if (!_premium) {
+        for (final p in allEligible) {
+          if (p.isOfa && p.isOfferStillOpen) {
+            bestOpenOffer = p;
+            break;
+          }
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         if (popups.isNotEmpty || _promotionQueue.isEmpty) {
           _promotionQueue = popups;
           _promotionIndex = 0;
         }
+        // Keep floating "Daka Ofa" badge synced with live server state (remaining slots / expiry)
+        _floatingOffer = bestOpenOffer;
         _promotionsLoaded = true;
       });
     } catch (_) {
@@ -612,14 +640,95 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
   }
 
   void _dismissCurrentPromotion() {
+    final dismissed = _activePromotion;
     if (_promotionIndex + 1 < _promotionQueue.length) {
-      setState(() => _promotionIndex += 1);
+      setState(() {
+        if (dismissed != null && dismissed.isOfa && !_premium && dismissed.isOfferStillOpen) {
+          _floatingOffer = dismissed;
+        }
+        _promotionIndex += 1;
+      });
     } else {
       setState(() {
+        if (dismissed != null && dismissed.isOfa && !_premium && dismissed.isOfferStillOpen) {
+          _floatingOffer = dismissed;
+        }
         _promotionQueue = [];
         _promotionIndex = 0;
       });
     }
+  }
+
+  void _onOfferClosed(int offerId) {
+    promotionService.invalidateCache();
+    setState(() {
+      if (_floatingOffer?.id == offerId) {
+        _floatingOffer = null;
+      }
+      _promotionQueue = _promotionQueue.where((p) => p.id != offerId).toList();
+      if (_promotionIndex >= _promotionQueue.length) {
+        _promotionIndex = 0;
+      }
+    });
+    unawaited(_loadPromotions());
+  }
+
+  Future<bool> _onOfferClaimed({Map<String, dynamic>? userPayload}) async {
+    promotionService.invalidateCache();
+    final uid = await getLocalUserId();
+    if (userPayload != null && uid != null && uid.isNotEmpty) {
+      await _applyUserPremiumData(
+        userPayload,
+        uid: uid,
+        protectExistingPremium: true,
+        suppressGenericCongrats: true,
+      );
+    } else {
+      await _refreshUserForUi();
+    }
+    if (!mounted) return true;
+    setState(() {
+      _floatingOffer = null;
+      _promotionQueue = _promotionQueue.where((p) => !p.isOfa).toList();
+      _promotionIndex = 0;
+    });
+    unawaited(_homeKey.currentState?.reloadRemoteData(force: true));
+    return true;
+  }
+
+  Future<void> _reopenFloatingOffer() async {
+    final offer = _floatingOffer;
+    if (offer == null || _premium || !offer.isOfferStillOpen) {
+      setState(() => _floatingOffer = null);
+      return;
+    }
+    // Open immediately for snappy UX, then refresh remaining count & expiry from server.
+    setState(() {
+      _promotionQueue = [offer];
+      _promotionIndex = 0;
+    });
+    try {
+      final fresh = await promotionService.fetchEligible(forceRefresh: true);
+      if (!mounted) return;
+      Promotion? updated;
+      for (final p in fresh) {
+        if (p.id == offer.id && p.isOfa && p.isOfferStillOpen) {
+          updated = p;
+          break;
+        }
+      }
+      if (updated == null) {
+        _onOfferClosed(offer.id);
+      } else {
+        setState(() {
+          _floatingOffer = updated;
+          if (_promotionQueue.isNotEmpty && _promotionQueue[_promotionIndex].id == offer.id) {
+            _promotionQueue = [updated!];
+            _promotionIndex = 0;
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   Promotion? get _activePromotion {
@@ -981,6 +1090,36 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
               onRetry: _retryConnectionTap,
             ),
           ),
+        if (!_premium &&
+            _welcomeOffer == null &&
+            activePromo == null &&
+            !_adOverlayVisible &&
+            !_congratsOpen &&
+            _floatingOffer != null &&
+            _floatingOffer!.isOfferStillOpen)
+          AnimatedBuilder(
+            animation: RadioPlayerController.instance,
+            builder: (context, child) {
+              final safeBottom = MediaQuery.paddingOf(context).bottom;
+              final navOffset = (safeBottom < 12 ? 12.0 : safeBottom) + 64.0;
+              final radioOffset = RadioPlayerController.instance.hasActiveStation
+                  ? kRadioMiniPlayerHeight + 6.0
+                  : 0.0;
+              return Positioned(
+                right: 14,
+                bottom: navOffset + radioOffset + 10,
+                child: child!,
+              );
+            },
+            child: FloatingDakaOfferBadge(
+              offer: _floatingOffer!,
+              onTap: () => unawaited(_reopenFloatingOffer()),
+              onExpired: () {
+                final id = _floatingOffer?.id;
+                if (id != null) _onOfferClosed(id);
+              },
+            ),
+          ),
         if (_welcomeOffer == null && activePromo != null)
           Positioned.fill(
             child: PromotionPopupOverlay(
@@ -988,6 +1127,8 @@ class _StreamingAppState extends State<StreamingApp> with WidgetsBindingObserver
               promotion: activePromo,
               onDismiss: _dismissCurrentPromotion,
               onPaymentSuccess: ({userPayload}) => _onPaymentSuccess(userPayload: userPayload),
+              onOfferClaimed: ({userPayload}) => _onOfferClaimed(userPayload: userPayload),
+              onOfferClosed: () => _onOfferClosed(activePromo.id),
             ),
           ),
         if (_welcomeOffer != null)

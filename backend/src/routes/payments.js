@@ -18,6 +18,15 @@ const {
   isPremiumActive,
 } = require('../services/premiumStatus');
 const {
+  normalizeOfferKind,
+  resolveOfferDuration,
+  parseOfferPlanInterval,
+  extractPromotionIdFromPlanKey,
+  buildOfferPlanKey,
+  computeOfferQuota,
+  isCampaignExpired,
+} = require('../services/campaignOfferHelpers');
+const {
   grantUserEntitlementsInTransaction,
   repairUserEntitlements,
   repairUserEntitlementsIfNeeded,
@@ -2143,8 +2152,10 @@ async function handlePaymentStart(req, res, next) {
 
     if (data.promotionId) {
       const promoRes = await query(
-        `SELECT id, type, is_active, offer_amount_tsh, offer_period_days,
-                offer_countdown_minutes, target_audience
+        `SELECT id, title, type, is_active, offer_kind, offer_amount_tsh,
+                offer_original_amount_tsh, offer_period_days, offer_duration_value,
+                offer_duration_unit, offer_countdown_minutes, offer_ends_at,
+                offer_max_claims, offer_claims_count, target_audience
            FROM promotions WHERE id = $1 LIMIT 1`,
         [data.promotionId],
       );
@@ -2154,30 +2165,53 @@ async function handlePaymentStart(req, res, next) {
       const promo = promoRes.rows[0];
       const promoType = String(promo.type || '').toLowerCase();
       if (promoType !== 'ofa' || promo.is_active !== true) {
-        return res.status(400).json({ error: 'Hii si ofa halali' });
+        return res.status(400).json({ error: 'Ofa hii imefungwa au si halali' });
       }
-      const countdownMinutes = Number(promo.offer_countdown_minutes) || 0;
-      if (countdownMinutes > 0) {
-        const viewRes = await query(
-          `SELECT MIN(created_at) AS first_view
-             FROM promotion_events
-            WHERE promotion_id = $1
-              AND external_id = $2
-              AND event_type = 'view'`,
-          [promo.id, data.externalId],
-        );
-        const firstView = viewRes.rows[0]?.first_view;
-        if (!firstView) {
-          return res.status(400).json({ error: 'Ofa imekwisha' });
-        }
-        const end = new Date(new Date(firstView).getTime() + countdownMinutes * 60 * 1000);
-        if (!Number.isNaN(end.getTime()) && end < new Date()) {
-          return res.status(400).json({ error: 'Ofa imekwisha' });
+      if (normalizeOfferKind(promo.offer_kind) === 'free') {
+        return res.status(400).json({ error: 'Hii ni ofa ya bure — bofya Daka Ofa Bure bila malipo' });
+      }
+      if (isCampaignExpired(promo)) {
+        await query(`UPDATE promotions SET is_active = FALSE, updated_at = now() WHERE id = $1`, [promo.id]).catch(() => {});
+        return res.status(410).json({ error: 'Muda wa ofa hii umekwisha' });
+      }
+      const quota = computeOfferQuota(promo);
+      if (quota.exhausted) {
+        await query(`UPDATE promotions SET is_active = FALSE, updated_at = now() WHERE id = $1`, [promo.id]).catch(() => {});
+        return res.status(410).json({ error: 'Nafasi zote za ofa hii zimejaa' });
+      }
+      const claimedRes = await query(
+        `SELECT 1 FROM promotion_claims
+          WHERE promotion_id = $1 AND (external_id = $2 OR user_id = $3) LIMIT 1`,
+        [promo.id, data.externalId, userId],
+      ).catch(() => ({ rows: [] }));
+      if (claimedRes.rows.length > 0) {
+        return res.status(409).json({ error: 'Tayari umetumia ofa hii' });
+      }
+
+      if (!promo.offer_ends_at) {
+        const countdownMinutes = Number(promo.offer_countdown_minutes) || 0;
+        if (countdownMinutes > 0) {
+          const viewRes = await query(
+            `SELECT MIN(created_at) AS first_view
+               FROM promotion_events
+              WHERE promotion_id = $1
+                AND external_id = $2
+                AND event_type = 'view'`,
+            [promo.id, data.externalId],
+          );
+          const firstView = viewRes.rows[0]?.first_view;
+          if (firstView) {
+            const end = new Date(new Date(firstView).getTime() + countdownMinutes * 60 * 1000);
+            if (!Number.isNaN(end.getTime()) && end < new Date()) {
+              return res.status(410).json({ error: 'Muda wa ofa hii umekwisha' });
+            }
+          }
         }
       }
+
       const offerAmount = Number(promo.offer_amount_tsh);
-      const offerDays = Number(promo.offer_period_days);
-      if (!offerAmount || !offerDays) {
+      const dur = resolveOfferDuration(promo);
+      if (!offerAmount || !dur.value) {
         return res.status(400).json({ error: 'Ofa haijasanidi vizuri' });
       }
       if (data.amount != null && data.amount !== offerAmount) {
@@ -2187,8 +2221,8 @@ async function handlePaymentStart(req, res, next) {
           charge: offerAmount,
         });
       }
-      planKey = `offer:${offerDays}`;
-      planName = `Ofa ya siku ${offerDays}`;
+      planKey = buildOfferPlanKey(dur.value, dur.unit, promo.id);
+      planName = promo.title || `Ofa (${dur.value} ${dur.unit})`;
       amountToSend = offerAmount;
     } else {
       const plans = await plansLookup;
@@ -2675,8 +2709,8 @@ const resolvePlanIntervalForPayment = async (plan, amountCents) => {
   if (planInterval) return planInterval;
 
   if (planKey.startsWith('offer:')) {
-    const days = parseInt(planKey.split(':')[1], 10);
-    if (Number.isFinite(days) && days > 0 && days <= 366) return `${days} days`;
+    const parsed = parseOfferPlanInterval(planKey);
+    if (parsed) return parsed;
   }
 
   try {
@@ -2901,6 +2935,43 @@ const applyCompletedPayment = async (orderId, meta, options = {}) => {
       throw new Error(
         `Post-grant premium inactive for user id=${userId} order=${payment.provider_ref}`,
       );
+    }
+
+    // If this payment redeemed a discount campaign offer, count the claim atomically
+    // and auto-close the offer if max claims reached 0 remaining.
+    const redeemedPromoId = extractPromotionIdFromPlanKey(plan);
+    if (redeemedPromoId) {
+      const claimIns = await client.query(
+        `INSERT INTO promotion_claims
+           (promotion_id, user_id, external_id, claim_kind, payment_id, granted_interval, expires_at)
+         VALUES ($1, $2, $3, 'discount', $4, $5, $6)
+         ON CONFLICT (promotion_id, external_id) DO NOTHING
+         RETURNING id`,
+        [
+          redeemedPromoId,
+          userId,
+          verified.external_id || String(userId),
+          paymentId,
+          planInterval,
+          verified.premium_expires_at || null,
+        ],
+      );
+      if (claimIns.rowCount === 1) {
+        await client.query(
+          `UPDATE promotions
+              SET offer_claims_count = COALESCE(offer_claims_count, 0) + 1,
+                  is_active = CASE
+                    WHEN offer_max_claims IS NOT NULL
+                     AND offer_max_claims > 0
+                     AND COALESCE(offer_claims_count, 0) + 1 >= offer_max_claims
+                    THEN FALSE
+                    ELSE is_active
+                  END,
+                  updated_at = now()
+            WHERE id = $1`,
+          [redeemedPromoId],
+        );
+      }
     }
 
     await client.query('COMMIT');

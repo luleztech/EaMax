@@ -7,7 +7,6 @@ import '../config/ads.dart';
 import '../config/api.dart';
 import '../models/remote_config_bundle.dart';
 import '../utils/tz_payment_config.dart';
-import 'native_android_player.dart';
 
 /// Fetches and caches the server-driven config bundle from GET /api/v2/config/bundle.
 ///
@@ -98,7 +97,6 @@ class RemoteConfigService {
 
   static Future<RemoteConfigBundle?> fetch({bool forceRefresh = false}) async {
     if (!forceRefresh && _cacheValid) {
-      await _syncNativePlayerConfig();
       return _cached;
     }
 
@@ -123,7 +121,6 @@ class RemoteConfigService {
         if (versionChanged) {
           configVersion.value = bundle.configVersion;
         }
-        await _syncNativePlayerConfig();
         return bundle;
       }
     } on DioException catch (e) {
@@ -142,37 +139,7 @@ class RemoteConfigService {
 
     // Ensure callers always have usable defaults after a failed fetch.
     _cached ??= RemoteConfigBundle.fromJson(const {});
-    await _syncNativePlayerConfig();
     return _cached;
-  }
-
-  static Future<void> _syncNativePlayerConfig() async {
-    if (!NativeAndroidPlayer.supported) return;
-    final pc = playerConfig;
-    try {
-      await NativeAndroidPlayer.syncPlayerConfig(
-        preferredEngine: pc.preferredEngine,
-        bufferMinMs: pc.bufferMinMs,
-        bufferMaxMs: pc.bufferMaxMs,
-        initialBufferMs: pc.initialBufferMs,
-        retryMax: pc.retryMax,
-        retryDelayMs: pc.retryDelayMs,
-        reconnectEnabled: pc.reconnectEnabled,
-        autoPlay: pc.autoPlay,
-        defaultQuality: pc.defaultQuality,
-        defaultLanguage: pc.defaultLanguage,
-        failoverToWebview: pc.failoverToWebview,
-        hardwareAcceleration: pc.hardwareAcceleration,
-        softwareDecodeFallback: pc.softwareDecodeFallback,
-        backgroundPlayback: pc.backgroundPlayback,
-        resumePlayback: pc.resumePlayback,
-        networkTimeoutMs: pc.networkTimeoutMs,
-        reconnectionPolicy: pc.reconnectionPolicy,
-        gatewayPolicy: pc.gatewayPolicy.toJson(),
-      );
-    } catch (e) {
-      debugPrint('[RemoteConfigService] native player config sync: $e');
-    }
   }
 
   static void invalidateCache() {
